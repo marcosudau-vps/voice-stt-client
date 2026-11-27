@@ -95,6 +95,9 @@ class V2Runtime:
         self.switch_timeout, self.switch_wait_timeout = switch_timeout, switch_wait_timeout
         self.probe_timeout = probe_timeout
         self._switch_lock = asyncio.Lock()
+        # R01: old endpoint (A) a failed rollback could not fully rebind yet;
+        # the transport stays stopped until reconnect/switch restores it.
+        self._restore_pending = None
         self._settings_leases = []
         self.observability = observability
         self._observe = ClientEventEmitter(observability, component='controller')
@@ -369,9 +372,17 @@ class V2Runtime:
             return CommandResult(False, 'core_unavailable')
         if self._switch_lock.locked():
             return CommandResult(False, 'server_switch_in_progress')
+        if self._restore_pending is not None:
+            # Restoring A's binding is part of the switch transaction.
+            async with self._switch_lock:
+                return await self._reconnect_current()
         return await self._reconnect_current()
 
     async def _reconnect_current(self):
+        if self._restore_pending is not None:
+            failure = await self._restore_endpoint()
+            if failure is not None:
+                return CommandResult(False, failure)
         v = self.mirror.mirror.view
         if v.input.activation_id or any(a.status == 'draining' for a in v.activations.values()):
             return CommandResult(False, 'apply_choice_required', 'Eingabe oder Ergebnisse offen; V2-Einstellungen verwenden.')
@@ -457,6 +468,12 @@ class V2Runtime:
             generation=self.session.generation, session_id=binding.session_id if binding else None, **fields)
 
     async def _switch(self, candidate, context, choice, drain_choice):
+        if self._restore_pending is not None:
+            # A failed rollback left the transport stopped; A's binding first.
+            failure = await self._restore_endpoint()
+            if failure is not None:
+                return self._switch_result(False, 'rollback_failed', candidate, error=failure,
+                                           rollback_error=failure)
         if same_endpoint(candidate.url, self.session.config.url):
             # A -> A is the existing reconnect, including its open-input guard.
             outcome = await self._reconnect_current()
@@ -491,13 +508,22 @@ class V2Runtime:
         if self._closing:
             return self._switch_result(False, 'cancelled', candidate, probe=probe)
         try:
+            # Before the switch begins: a failure here changes nothing.
+            new_http = self._http_factory(candidate.url)
+        except SettingsError as error:
+            return self._switch_result(False, 'candidate_rejected', candidate, probe=probe, error=error.code)
+        except Exception as error:
+            logger.warning('Server switch candidate origin unavailable (%s)', type(error).__name__)
+            return self._switch_result(False, 'candidate_rejected', candidate, probe=probe,
+                                       error='origin_unavailable')
+        try:
             await self._quiesce_for_switch(current, choice, drain_choice)
         except SettingsError as error:
             return self._switch_result(False, error.code, candidate, probe=probe, context=self.server_switch_context())
         except (TransportLost, CommandFailure, TimeoutError, OSError):
             return self._switch_result(False, 'apply_context_changed', candidate, probe=probe,
                                        context=self.server_switch_context())
-        return await self._rebind_and_connect(candidate, probe)
+        return await self._rebind_and_connect(candidate, probe, new_http)
 
     async def _quiesce_for_switch(self, current, choice, drain_choice):
         """Same CANCEL/FINISH/wait/discard semantics as a profile apply."""
@@ -566,7 +592,19 @@ class V2Runtime:
                 await self.controls.set_pause('wakeWord', desired[1])
 
     async def _stop_transport(self):
-        await self.session.stop()
+        try:
+            await self.session.stop()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            # A failed stop must not leave the old runner and its binding
+            # alive; the error is still reported to the switch transaction.
+            logger.warning('Transport stop failed during server switch (%s)', type(error).__name__)
+            runner = self._runner
+            if runner is not None:
+                runner.cancel()
+                await asyncio.gather(runner, return_exceptions=True)
+            raise
         runner = self._runner
         if runner is not None:
             await asyncio.gather(runner, return_exceptions=True)
@@ -611,23 +649,41 @@ class V2Runtime:
             await asyncio.to_thread(new.save_user)
         self.config.server, self.config.v2_profile = server, asdict(profile)
 
-    async def _rebind_and_connect(self, candidate, probe):
+    def _publish_safely(self):
+        try:
+            self._publish()
+        except Exception as error:
+            logger.warning('Runtime snapshot publication failed (%s)', type(error).__name__)
+
+    async def _rebind_and_connect(self, candidate, probe, new_http):
         old_tc, old_http = self.session.config, self.settings.http
         old_profile, old_server = deepcopy(self.settings.profile), deepcopy(self.config.server)
         new_server = replace(old_server, url=candidate.url, health_url=candidate.health_url)
         committed = False
         try:
-            new_http = self._http_factory(candidate.url)
-            await self._stop_transport()
-            start = self.session.generation
-            await self._bind_endpoint(replace(old_tc, url=candidate.url), new_http, old_profile, new_server)
-            self._start_transport()
-            failure = await self._await_admission(start, self.switch_timeout)
-            if failure is None:
-                accepted = self.session.binding.accepted.payload
-                identity = dict(serverVersion=accepted.get('serverVersion'), serverCommit=accepted.get('serverCommit'))
-                if identity['serverCommit'] != probe.identity.get('serverCommit'):
-                    failure = 'server_identity_changed'
+            # The switch has begun: every operational error from here until
+            # the commit rolls back to A; only a safe phase code is reported.
+            phase = 'transport_stop_failed'
+            try:
+                await self._stop_transport()
+                start = self.session.generation
+                phase = 'endpoint_rebind_failed'
+                await self._bind_endpoint(replace(old_tc, url=candidate.url), new_http, old_profile, new_server)
+                phase = 'admission_failed'
+                self._start_transport()
+                failure = await self._await_admission(start, self.switch_timeout)
+                if failure is None:
+                    phase = 'server_identity_unverified'
+                    accepted = self.session.binding.accepted.payload
+                    identity = dict(serverVersion=accepted.get('serverVersion'),
+                                    serverCommit=accepted.get('serverCommit'))
+                    if identity['serverCommit'] != probe.identity.get('serverCommit'):
+                        failure = 'server_identity_changed'
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                logger.warning('Server switch failed (%s, %s)', phase, type(error).__name__)
+                failure = phase
             if failure is None:
                 try:
                     async def commit():
@@ -638,12 +694,18 @@ class V2Runtime:
                 except asyncio.CancelledError:
                     raise
                 except Exception:
-                    failure = 'persistence_failed'
+                    if not committed:
+                        failure = 'persistence_failed'
             if failure is None:
-                for lease in self._settings_leases:
-                    lease.invalidate()
-                self._settings_leases = []
-                self._publish()
+                # Committed and persisted: B is authoritative. Nothing below
+                # may roll back; a notification error only gets logged.
+                leases, self._settings_leases = self._settings_leases, []
+                for lease in leases:
+                    try:
+                        lease.invalidate()
+                    except Exception as error:
+                        logger.warning('Settings lease invalidation failed (%s)', type(error).__name__)
+                self._publish_safely()
                 return self._switch_result(True, 'switched', candidate, probe=probe, identity=identity)
             if failure == 'cancelled':
                 raise asyncio.CancelledError
@@ -656,19 +718,63 @@ class V2Runtime:
             raise
 
     async def _rollback(self, candidate, probe, failure, old_tc, old_http, old_profile, old_server):
-        """Return to A's endpoint and persisted settings; report honestly."""
-        await self._stop_transport()
-        start = self.session.generation
-        await self._bind_endpoint(old_tc, old_http, old_profile, old_server)
-        self._start_transport()
-        rollback_failure = await self._await_admission(start, self.switch_timeout)
+        """Return to A's endpoint and persisted settings; report honestly.
+
+        A is completely rebound in memory (transport config, HTTP origin,
+        profile, event stream) before its transport restarts. If that is not
+        possible the transport stays stopped, so nothing runs with a mixed or
+        stale B binding; reconnect_server() or a later switch retries the
+        restore. Persistence is A throughout.
+        """
+        self._restore_pending = (old_tc, old_http, old_profile, old_server)
+        try:
+            try:
+                await self._stop_transport()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass  # Logged; the runner was forced down. The restore decides.
+            start = self.session.generation
+            rollback_failure = await self._restore_endpoint()
+            if rollback_failure is None:
+                self._start_transport()
+                rollback_failure = await self._await_admission(start, self.switch_timeout)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            logger.warning('Server switch rollback failed (%s)', type(error).__name__)
+            rollback_failure = 'rollback_interrupted'
         if rollback_failure == 'cancelled':
             raise asyncio.CancelledError
-        self._publish()
-        # On rollback_failed the transport keeps its normal reconnect/backoff
-        # (or BLOCKED for repair) to A; nothing claims a connection.
+        self._publish_safely()
+        # On rollback_failed with A bound, the transport keeps its normal
+        # reconnect/backoff (or BLOCKED for repair) to A; nothing claims a
+        # connection.
         return self._switch_result(False, 'rolled_back' if rollback_failure is None else 'rollback_failed',
             candidate, probe=probe, error=failure, rollback_error=rollback_failure)
+
+    async def _restore_endpoint(self):
+        """Bind the pending old endpoint in memory; None once fully bound."""
+        tc, http, profile, server = self._restore_pending
+        self.session.config = tc
+        failed = []
+        try:
+            await self.settings.rebind_origin(http, profile)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            failed.append(f'settings:{type(error).__name__}')
+        try:
+            await self.logs.update_config(replace(server, url=tc.url), self.config.event_stream)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            failed.append(f'event_stream:{type(error).__name__}')
+        if failed:
+            logger.warning('Old server endpoint could not be restored (%s)', ', '.join(failed))
+            return 'endpoint_restore_failed'
+        self._restore_pending = None
+        return None
 
     def _apply_observability(self, config):
         try:

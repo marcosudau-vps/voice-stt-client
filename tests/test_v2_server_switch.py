@@ -686,6 +686,153 @@ class Failure(Harness):
         self.assertTrue(r.is_ready)
         self.assertEqual(self.persisted().server.url, URL_B)
 
+    # -- R01: operational exceptions inside the rebind/rollback path ---------
+
+    @staticmethod
+    def fail_for(owner, name, matches, message):
+        """Patch an async endpoint-binding method to raise for one endpoint."""
+        original = getattr(owner, name)
+        state = dict(on=True)
+        async def fault(target, *args):
+            if state['on'] and matches(target):
+                raise OSError(message)
+            return await original(target, *args)
+        return patch.object(owner, name, side_effect=fault), state
+
+    def assert_single_workers(self):
+        names = [t.get_name() for t in asyncio.all_tasks() if not t.done()]
+        for name in ('v2-runtime-transport', 'v2-media-lifecycle', 'v2-receive'):
+            self.assertEqual(names.count(name), 1, name)
+
+    async def test_rebind_error_on_b_rolls_back_to_a(self):
+        # Reviewer reproduction R01 (review_ap04a_rebind_fault.py): A was
+        # already stopped when binding B raised; the error left the switch.
+        faults = {
+            'event_stream': lambda r: self.fail_for(r.logs, 'update_config', lambda s: s.url == URL_B,
+                                                    'synthetic event-stream rebind failure'),
+            'settings_origin': lambda r: self.fail_for(r.settings, 'rebind_origin', lambda h: h.origin == ORIGIN_B,
+                                                       'synthetic settings rebind failure'),
+        }
+        for name, fault in faults.items():
+            with self.subTest(fault=name):
+                self.world = World()
+                r, _ = await self.start()
+                profile = deepcopy(r.settings.profile)
+                active, _state = fault(r)
+                with active:
+                    result = await r.switch_server(URL_B, context=r.server_switch_context())
+                await self.assert_rolled_back(r, result, 'endpoint_rebind_failed')
+                self.assertEqual(r.settings.profile, profile)
+                self.assertIsNone(r._restore_pending)
+                self.assertEqual(self.world.b.sockets, [])
+                self.assertEqual(self.world.b.http.admin_requests, [])
+                self.assert_single_workers()
+                await r.shutdown(); await self.running
+
+    async def test_transport_stop_error_rolls_back_to_a(self):
+        r, _ = await self.start()
+        original, calls = r.session.stop, []
+        async def stop():
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError('synthetic transport stop failure')
+            return await original()
+        with patch.object(r.session, 'stop', side_effect=stop):
+            result = await r.switch_server(URL_B, context=r.server_switch_context())
+        await self.assert_rolled_back(r, result, 'transport_stop_failed')
+        self.assertEqual(self.world.b.sockets, [])
+        self.assert_single_workers()
+
+    async def test_rollback_rebind_error_reports_failure_and_restores_a_explicitly(self):
+        cases = {
+            # B is fully bound, then fails admission; restoring A then raises.
+            'event_stream': (lambda r: self.fail_for(r.logs, 'update_config', lambda s: s.url == URL_A,
+                                                     'synthetic event-stream restore failure'), 'reconnect'),
+            'settings_origin': (lambda r: self.fail_for(r.settings, 'rebind_origin', lambda h: h.origin == ORIGIN_A,
+                                                        'synthetic settings restore failure'), 'switch_to_a'),
+        }
+        for name, (fault, recovery) in cases.items():
+            with self.subTest(fault=name, recovery=recovery):
+                self.world = World()
+                r, _ = await self.start()
+                self.world.b.mode = 'down'
+                active, state = fault(r)
+                with active:
+                    result = await r.switch_server(URL_B, context=r.server_switch_context())
+                    self.assertEqual((result.success, result.status, result.error, result.rollback_error),
+                                     (False, 'rollback_failed', 'network_lost', 'endpoint_restore_failed'))
+                    self.assertEqual((result.connected_url, result.persisted_url), (URL_A, URL_A))
+                    # No connection is claimed and nothing runs with a mixed A/B binding.
+                    self.assertFalse(r.is_ready)
+                    self.assertTrue(r._runner.done())
+                    self.assertIsNone(r.session.binding)
+                    self.assertEqual((self.world.a.live, self.world.b.live), ([], []))
+                    self.assertEqual(r.logs.active_transport_count, 0)
+                    self.assertEqual((r.session.config.url, r.config.server.url), (URL_A, URL_A))
+                    self.assertFalse(Path(self.folder.name, 'config.yaml').exists())
+                    if name == 'settings_origin':
+                        # A's key can never be sent to B's still bound origin.
+                        with self.assertRaises(SettingsError) as caught:
+                            await r.settings.verify_admin(SECRET, origin=ORIGIN_A)
+                        self.assertEqual(caught.exception.code, 'server_origin_changed')
+                    self.assertEqual(self.world.b.http.admin_requests, [])
+                    # While A cannot be restored, explicit retries say so honestly.
+                    again = await r.reconnect_server()
+                    self.assertEqual((again.success, again.status), (False, 'endpoint_restore_failed'))
+                    again = await r.switch_server(URL_B, context=r.server_switch_context())
+                    self.assertEqual((again.success, again.status, again.rollback_error),
+                                     (False, 'rollback_failed', 'endpoint_restore_failed'))
+                    self.assertTrue(r._runner.done())
+                    self.assertEqual(self.world.a.live, [])
+                    state['on'] = False
+                    if recovery == 'reconnect':
+                        recovered = await r.reconnect_server()
+                        self.assertTrue(recovered.success, recovered)
+                    else:
+                        recovered = await r.switch_server(URL_A, context=r.server_switch_context())
+                        self.assertEqual((recovered.success, recovered.status), (True, 'same_server'), recovered)
+                await until(lambda: r.is_ready, timeout=8)
+                self.assertIsNone(r._restore_pending)
+                self.assertEqual((r.session.config.url, r.settings.http.origin, r.logs._server_config.url,
+                                  r.config.server.url), (URL_A, ORIGIN_A, URL_A, URL_A))
+                self.assertEqual(len(self.world.a.live), 1)
+                self.assertEqual(self.world.b.http.admin_requests, [])
+                self.assertFalse(Path(self.folder.name, 'config.yaml').exists())
+                self.assert_single_workers()
+                await until(lambda: r.media._gate)
+                self.assertTrue((await r.primary_dictation_action()).success)
+                await r.shutdown(); await self.running
+
+    async def test_failure_before_switch_begins_changes_nothing(self):
+        r, _ = await self.start()
+        binding, generation = r.session.binding, r.session.generation
+        original, calls = r._http_factory, []
+        def factory(url):
+            calls.append(url)
+            if len(calls) > 1:  # The probe passed; the apply origin fails.
+                raise OSError('synthetic origin failure')
+            return original(url)
+        r._http_factory = factory
+        result = await r.switch_server(URL_B, context=r.server_switch_context())
+        self.assertEqual((result.success, result.status, result.error), (False, 'candidate_rejected', 'origin_unavailable'))
+        self.assertIs(r.session.binding, binding)
+        self.assertEqual(r.session.generation, generation)
+        self.assertTrue(r.is_ready)
+        self.assertEqual((len(self.world.a.sockets), self.world.b.sockets), (1, []))
+        self.assertFalse(Path(self.folder.name, 'config.yaml').exists())
+
+    async def test_post_commit_notification_error_does_not_roll_back(self):
+        r, _ = await self.start()
+        lease = r.settings_ui_session()
+        with patch.object(lease, 'invalidate', side_effect=RuntimeError('synthetic lease failure')):
+            result = await r.switch_server(URL_B, context=r.server_switch_context())
+        self.assertEqual((result.success, result.status), (True, 'switched'), result)
+        self.assertEqual(r._settings_leases, [])
+        self.assertTrue(r.is_ready)
+        self.assertEqual((r.session.config.url, r.settings.http.origin, r.logs._server_config.url,
+                          r.config.server.url, self.persisted().server.url), (URL_B, ORIGIN_B, URL_B, URL_B, URL_B))
+        self.assertEqual((len(self.world.b.live), self.world.a.live), (1, []))
+
 
 class Lifecycle(Harness):
     async def test_shutdown_during_switch_is_deterministic_and_persists_nothing(self):
