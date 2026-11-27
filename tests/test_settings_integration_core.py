@@ -320,5 +320,33 @@ class FeedbackCandidateTests(unittest.TestCase):
         self.assertEqual(len({row["event_id"] for row in rows}), 38)
 
 
+class QtFreeBoundaryTests(unittest.TestCase):
+    """ARCH §5.2 (``core/**`` never uses the Qt bindings) for the new core package."""
+
+    PACKAGE = "voice_stt_client.core.settings_integration"
+
+    def test_package_text_never_names_the_qt_binding(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1] / "voice_stt_client" / "core" / "settings_integration"
+        for path in sorted(root.glob("*.py")):
+            with self.subTest(path=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertNotIn("PySide" + "6", text)   # same text rule as tests.test_obs050_contracts
+                self.assertNotIn("dynamic_settings", text)
+
+    def test_every_module_imports_without_qt_or_dsw(self):
+        import subprocess
+        import sys
+        from pathlib import Path
+        modules = ["coordinator", "feedback_candidate", "host_port", "inventory", "outcomes", "values"]
+        probe = ("import sys\n"
+                 + "".join(f"import {self.PACKAGE}.{name}\n" for name in modules)
+                 + "loaded = [m for m in sys.modules if m.split('.')[0] in ('PySide" + "6', 'dynamic_settings')]\n"
+                 + "print(loaded)\nraise SystemExit(1 if loaded else 0)\n")
+        child = subprocess.run([sys.executable, "-c", probe], cwd=Path(__file__).resolve().parents[1],
+                               capture_output=True, text=True, timeout=60)
+        self.assertEqual(child.returncode, 0, child.stdout + child.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
