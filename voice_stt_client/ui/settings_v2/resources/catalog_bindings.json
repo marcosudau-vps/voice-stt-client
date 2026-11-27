@@ -1,0 +1,1149 @@
+{
+  "format": "voice-stt-settings-bindings",
+  "version": 1,
+  "description": "Fachliche IDs der Settings-Seite und ihre Datenquellen. Labels, Datentypen der lokalen Felder, Grenzen und Standardwerte stammen zur Ladezeit aus den Client-Definitionen bzw. zur Laufzeit aus dem Serverschema; hier stehen nur Quelle, Adapter und Datentypen ohne lokale Quelle.",
+  "adapters": {
+    "local": "Lokale Einstellungen",
+    "profile": "Profil und Session",
+    "admin": "Serververwaltung",
+    "connection": "Serververbindung",
+    "feedback": "Feedback",
+    "app": "Anwendung"
+  },
+  "default_adapter": "local",
+  "entries": {
+    "local.text_injection.append_space": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "text_injection.append_space",
+      "source": {
+        "kind": "local",
+        "ref": "text_injection.append_space"
+      }
+    },
+    "local.clipboard.restore_previous": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "clipboard.restore_previous",
+      "source": {
+        "kind": "local",
+        "ref": "clipboard.restore_previous"
+      }
+    },
+    "local.history.persistent.max_entries": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "history.persistent.max_entries",
+      "source": {
+        "kind": "local",
+        "ref": "history.persistent.max_entries"
+      }
+    },
+    "local.logging.level": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "logging.level",
+      "source": {
+        "kind": "local",
+        "ref": "logging.level"
+      }
+    },
+    "local.audio.device": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "audio.device",
+      "source": {
+        "kind": "local",
+        "ref": "audio.device"
+      },
+      "datatype": "choice",
+      "choices_from": {
+        "adapter": "local",
+        "list": "audio_devices"
+      }
+    },
+    "local.audio.sample_rate": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "audio.sample_rate",
+      "source": {
+        "kind": "local",
+        "ref": "audio.sample_rate"
+      }
+    },
+    "local.overlay.enabled": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "overlay.enabled",
+      "source": {
+        "kind": "local",
+        "ref": "overlay.enabled"
+      }
+    },
+    "local.overlay.show_realtime_text": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "overlay.show_realtime_text",
+      "source": {
+        "kind": "local",
+        "ref": "overlay.show_realtime_text"
+      }
+    },
+    "local.overlay.position": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "overlay.position",
+      "source": {
+        "kind": "local",
+        "ref": "overlay.position"
+      }
+    },
+    "local.overlay.opacity": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "overlay.opacity",
+      "source": {
+        "kind": "local",
+        "ref": "overlay.opacity"
+      }
+    },
+    "local.overlay.font_size": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "overlay.font_size",
+      "source": {
+        "kind": "local",
+        "ref": "overlay.font_size"
+      }
+    },
+    "local.overlay.font_family": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "overlay.font_family",
+      "source": {
+        "kind": "local",
+        "ref": "overlay.font_family"
+      },
+      "datatype": "font"
+    },
+    "local.overlay.background_color": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "overlay.background_color",
+      "source": {
+        "kind": "local",
+        "ref": "overlay.background_color"
+      },
+      "datatype": "color"
+    },
+    "local.overlay.text_color": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "overlay.text_color",
+      "source": {
+        "kind": "local",
+        "ref": "overlay.text_color"
+      },
+      "datatype": "color"
+    },
+    "local.led.enabled": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "led.enabled",
+      "source": {
+        "kind": "local",
+        "ref": "led.enabled"
+      }
+    },
+    "local.led.sink": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "led.sink",
+      "source": {
+        "kind": "local",
+        "ref": "led.sink"
+      }
+    },
+    "local.led.brightness": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "led.brightness",
+      "source": {
+        "kind": "local",
+        "ref": "led.brightness"
+      }
+    },
+    "local.logging.observability.enabled": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "logging.observability.enabled",
+      "source": {
+        "kind": "local",
+        "ref": "logging.observability.enabled"
+      }
+    },
+    "local.logging.observability.level": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "logging.observability.level",
+      "source": {
+        "kind": "local",
+        "ref": "logging.observability.level"
+      }
+    },
+    "local.logging.observability.store_enabled": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "logging.observability.store_enabled",
+      "source": {
+        "kind": "local",
+        "ref": "logging.observability.store_enabled"
+      }
+    },
+    "local.logging.observability.retention_days": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "logging.observability.retention_days",
+      "source": {
+        "kind": "local",
+        "ref": "logging.observability.retention_days"
+      }
+    },
+    "local.logging.observability.max_entries": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "logging.observability.max_entries",
+      "source": {
+        "kind": "local",
+        "ref": "logging.observability.max_entries"
+      }
+    },
+    "local.logging.observability.file_sink_enabled": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "logging.observability.file_sink_enabled",
+      "source": {
+        "kind": "local",
+        "ref": "logging.observability.file_sink_enabled"
+      }
+    },
+    "local.logging.observability.file_sink_dir": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "logging.observability.file_sink_dir",
+      "source": {
+        "kind": "local",
+        "ref": "logging.observability.file_sink_dir"
+      },
+      "datatype": "path"
+    },
+    "local.logging.observability.store_transcription_content": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "logging.observability.store_transcription_content",
+      "source": {
+        "kind": "local",
+        "ref": "logging.observability.store_transcription_content"
+      }
+    },
+    "local.logging.observability.store_raw_payload": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "logging.observability.store_raw_payload",
+      "source": {
+        "kind": "local",
+        "ref": "logging.observability.store_raw_payload"
+      }
+    },
+    "feedback.sounds_enabled": {
+      "type": "setting",
+      "adapter": "feedback",
+      "key": "sounds_enabled",
+      "source": {
+        "kind": "local",
+        "ref": "feedback.sounds_enabled"
+      }
+    },
+    "feedback.cue.wake_word": {
+      "type": "setting",
+      "adapter": "feedback",
+      "key": "cue.wake_word",
+      "source": {
+        "kind": "local",
+        "ref": "feedback.wake_word_sound"
+      }
+    },
+    "feedback.cue.start": {
+      "type": "setting",
+      "adapter": "feedback",
+      "key": "cue.start",
+      "source": {
+        "kind": "local",
+        "ref": "feedback.start_sound"
+      }
+    },
+    "feedback.cue.stop": {
+      "type": "setting",
+      "adapter": "feedback",
+      "key": "cue.stop",
+      "source": {
+        "kind": "local",
+        "ref": "feedback.stop_sound"
+      }
+    },
+    "feedback.cue.complete": {
+      "type": "setting",
+      "adapter": "feedback",
+      "key": "cue.complete",
+      "source": {
+        "kind": "local",
+        "ref": "feedback.complete_sound"
+      }
+    },
+    "feedback.cue.cancel": {
+      "type": "setting",
+      "adapter": "feedback",
+      "key": "cue.cancel",
+      "source": {
+        "kind": "local",
+        "ref": "feedback.cancel_sound"
+      }
+    },
+    "feedback.cue.warning": {
+      "type": "setting",
+      "adapter": "feedback",
+      "key": "cue.warning",
+      "source": {
+        "kind": "local",
+        "ref": "feedback.warning_sound"
+      }
+    },
+    "feedback.cue.error": {
+      "type": "setting",
+      "adapter": "feedback",
+      "key": "cue.error",
+      "source": {
+        "kind": "local",
+        "ref": "feedback.error_sound"
+      }
+    },
+    "feedback.cue.timeout_tick": {
+      "type": "setting",
+      "adapter": "feedback",
+      "key": "cue.timeout_tick",
+      "source": {
+        "kind": "local",
+        "ref": "feedback.timeout_tick_sound"
+      }
+    },
+    "feedback.event_sounds": {
+      "type": "setting",
+      "adapter": "feedback",
+      "key": "event_sounds",
+      "datatype": "string",
+      "label": "Sound je Ereignis",
+      "description": "Cue, Lautstärke und Aktion je kanonischem Ereignis (AP-04B).",
+      "source": {
+        "kind": "feedback",
+        "ref": "feedback_mappings.events[*].sound"
+      }
+    },
+    "feedback.led_rules": {
+      "type": "setting",
+      "adapter": "feedback",
+      "key": "led_rules",
+      "datatype": "string",
+      "label": "LED-Zuordnung",
+      "description": "LED-Aufrufe je Ereignis (LEFX Config Widget 3.0.5).",
+      "source": {
+        "kind": "feedback",
+        "ref": "feedback_mappings.events[*].led"
+      }
+    },
+    "control.primary_key": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "control.primary_key",
+      "source": {
+        "kind": "control",
+        "ref": "primary_key"
+      }
+    },
+    "control.primary_action": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "control.primary_action",
+      "source": {
+        "kind": "control",
+        "ref": "primary_action"
+      }
+    },
+    "control.secondary_key": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "control.secondary_key",
+      "source": {
+        "kind": "control",
+        "ref": "secondary_key"
+      }
+    },
+    "control.secondary_action": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "control.secondary_action",
+      "source": {
+        "kind": "control",
+        "ref": "secondary_action"
+      }
+    },
+    "control.wake_pause_key": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "control.wake_pause_key",
+      "source": {
+        "kind": "control",
+        "ref": "wake_pause_key"
+      }
+    },
+    "control.reinsert_last_key": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "control.reinsert_last_key",
+      "source": {
+        "kind": "control",
+        "ref": "reinsert_last_key"
+      }
+    },
+    "control.overlay_toggle_key": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "control.overlay_toggle_key",
+      "source": {
+        "kind": "control",
+        "ref": "overlay_toggle_key"
+      }
+    },
+    "control.enabled": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "control.enabled",
+      "source": {
+        "kind": "control",
+        "ref": "enabled"
+      }
+    },
+    "profile.manual": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "profile.manual",
+      "label": "Manueller Trigger",
+      "source": {
+        "kind": "profile",
+        "ref": "manual"
+      }
+    },
+    "profile.wake_word": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "profile.wake_word",
+      "label": "Wake-Word-Trigger",
+      "source": {
+        "kind": "profile",
+        "ref": "wake_word"
+      }
+    },
+    "profile.repair_confirmed": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "profile.repair_confirmed",
+      "datatype": "bool",
+      "label": "Migrationskorrektur bestätigen",
+      "description": "Nur nötig, wenn offene Migrationswerte gemeldet sind. Bestätigt die angezeigten Werte beim nächsten Übernehmen ausdrücklich.",
+      "source": {
+        "kind": "action",
+        "ref": "profile_repair"
+      }
+    },
+    "session.activation.initialSpeechTimeoutMs": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "session.activation.initialSpeechTimeoutMs",
+      "datatype": "float",
+      "source": {
+        "kind": "session",
+        "ref": "activation.initialSpeechTimeoutMs"
+      }
+    },
+    "session.activation.followupTimeoutMs": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "session.activation.followupTimeoutMs",
+      "datatype": "float",
+      "source": {
+        "kind": "session",
+        "ref": "activation.followupTimeoutMs"
+      }
+    },
+    "session.activation.segmentWatchdogInitialMs": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "session.activation.segmentWatchdogInitialMs",
+      "datatype": "float",
+      "source": {
+        "kind": "session",
+        "ref": "activation.segmentWatchdogInitialMs"
+      }
+    },
+    "session.activation.segmentWatchdogRefreshMs": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "session.activation.segmentWatchdogRefreshMs",
+      "datatype": "float",
+      "source": {
+        "kind": "session",
+        "ref": "activation.segmentWatchdogRefreshMs"
+      }
+    },
+    "session.activation.segmentWatchdogWarningMs": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "session.activation.segmentWatchdogWarningMs",
+      "datatype": "float",
+      "source": {
+        "kind": "session",
+        "ref": "activation.segmentWatchdogWarningMs"
+      }
+    },
+    "session.activation.closingRecoveryTimeoutMs": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "session.activation.closingRecoveryTimeoutMs",
+      "datatype": "float",
+      "source": {
+        "kind": "session",
+        "ref": "activation.closingRecoveryTimeoutMs"
+      }
+    },
+    "session.wakeWord.sensitivity": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "session.wakeWord.sensitivity",
+      "datatype": "float",
+      "source": {
+        "kind": "session",
+        "ref": "wakeWord.sensitivity"
+      }
+    },
+    "session.wakeWord.minConsecutivePredictionFrames": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "session.wakeWord.minConsecutivePredictionFrames",
+      "datatype": "int",
+      "source": {
+        "kind": "session",
+        "ref": "wakeWord.minConsecutivePredictionFrames"
+      }
+    },
+    "session.wakeWord.cooldownMs": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "session.wakeWord.cooldownMs",
+      "datatype": "float",
+      "source": {
+        "kind": "session",
+        "ref": "wakeWord.cooldownMs"
+      }
+    },
+    "session.wakeWord.preRollMs": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "session.wakeWord.preRollMs",
+      "datatype": "float",
+      "source": {
+        "kind": "session",
+        "ref": "wakeWord.preRollMs"
+      }
+    },
+    "session.wakeWord.detectorGain": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "session.wakeWord.detectorGain",
+      "datatype": "float",
+      "source": {
+        "kind": "session",
+        "ref": "wakeWord.detectorGain"
+      }
+    },
+    "session.wakeWord.noiseSuppressionEnabled": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "session.wakeWord.noiseSuppressionEnabled",
+      "datatype": "bool",
+      "source": {
+        "kind": "session",
+        "ref": "wakeWord.noiseSuppressionEnabled"
+      }
+    },
+    "session.wakeWord.vadThreshold": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "session.wakeWord.vadThreshold",
+      "datatype": "float",
+      "source": {
+        "kind": "session",
+        "ref": "wakeWord.vadThreshold"
+      }
+    },
+    "session.wakeWord.selection": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "session.wakeWord.selection",
+      "datatype": "multi_choice",
+      "source": {
+        "kind": "session",
+        "ref": "wakeWord.selection"
+      },
+      "choices_from": {
+        "adapter": "profile",
+        "list": "wakewords"
+      }
+    },
+    "session.runtimeSuppression.manual": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "session.runtimeSuppression.manual",
+      "datatype": "bool",
+      "source": {
+        "kind": "session",
+        "ref": "runtimeSuppression.manual"
+      }
+    },
+    "session.runtimeSuppression.wakeWord": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "session.runtimeSuppression.wakeWord",
+      "datatype": "bool",
+      "source": {
+        "kind": "session",
+        "ref": "runtimeSuppression.wakeWord"
+      }
+    },
+    "admin.activation.initialSpeechTimeoutMs": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "activation.initialSpeechTimeoutMs",
+      "datatype": "float",
+      "source": {
+        "kind": "admin",
+        "ref": "activation.initialSpeechTimeoutMs"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      }
+    },
+    "admin.activation.followupTimeoutMs": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "activation.followupTimeoutMs",
+      "datatype": "float",
+      "source": {
+        "kind": "admin",
+        "ref": "activation.followupTimeoutMs"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      }
+    },
+    "admin.activation.segmentWatchdogInitialMs": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "activation.segmentWatchdogInitialMs",
+      "datatype": "float",
+      "source": {
+        "kind": "admin",
+        "ref": "activation.segmentWatchdogInitialMs"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      }
+    },
+    "admin.activation.segmentWatchdogRefreshMs": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "activation.segmentWatchdogRefreshMs",
+      "datatype": "float",
+      "source": {
+        "kind": "admin",
+        "ref": "activation.segmentWatchdogRefreshMs"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      }
+    },
+    "admin.activation.segmentWatchdogWarningMs": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "activation.segmentWatchdogWarningMs",
+      "datatype": "float",
+      "source": {
+        "kind": "admin",
+        "ref": "activation.segmentWatchdogWarningMs"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      }
+    },
+    "admin.activation.closingRecoveryTimeoutMs": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "activation.closingRecoveryTimeoutMs",
+      "datatype": "float",
+      "source": {
+        "kind": "admin",
+        "ref": "activation.closingRecoveryTimeoutMs"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      }
+    },
+    "admin.wakeWord.sensitivity": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "wakeWord.sensitivity",
+      "datatype": "float",
+      "source": {
+        "kind": "admin",
+        "ref": "wakeWord.sensitivity"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      }
+    },
+    "admin.wakeWord.minConsecutivePredictionFrames": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "wakeWord.minConsecutivePredictionFrames",
+      "datatype": "int",
+      "source": {
+        "kind": "admin",
+        "ref": "wakeWord.minConsecutivePredictionFrames"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      }
+    },
+    "admin.wakeWord.cooldownMs": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "wakeWord.cooldownMs",
+      "datatype": "float",
+      "source": {
+        "kind": "admin",
+        "ref": "wakeWord.cooldownMs"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      }
+    },
+    "admin.wakeWord.preRollMs": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "wakeWord.preRollMs",
+      "datatype": "float",
+      "source": {
+        "kind": "admin",
+        "ref": "wakeWord.preRollMs"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      }
+    },
+    "admin.wakeWord.detectorGain": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "wakeWord.detectorGain",
+      "datatype": "float",
+      "source": {
+        "kind": "admin",
+        "ref": "wakeWord.detectorGain"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      }
+    },
+    "admin.wakeWord.noiseSuppressionEnabled": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "wakeWord.noiseSuppressionEnabled",
+      "datatype": "bool",
+      "source": {
+        "kind": "admin",
+        "ref": "wakeWord.noiseSuppressionEnabled"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      }
+    },
+    "admin.wakeWord.vadThreshold": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "wakeWord.vadThreshold",
+      "datatype": "float",
+      "source": {
+        "kind": "admin",
+        "ref": "wakeWord.vadThreshold"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      }
+    },
+    "admin.wakeWord.inferenceBackend": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "wakeWord.inferenceBackend",
+      "datatype": "choice",
+      "source": {
+        "kind": "admin",
+        "ref": "wakeWord.inferenceBackend"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      },
+      "choices_from": {
+        "adapter": "admin",
+        "list": "inference_backends"
+      }
+    },
+    "admin.wakeWord.globalDisabledIds": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "wakeWord.globalDisabledIds",
+      "datatype": "multi_choice",
+      "source": {
+        "kind": "admin",
+        "ref": "wakeWord.globalDisabledIds"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      },
+      "choices_from": {
+        "adapter": "admin",
+        "list": "wakewords"
+      }
+    },
+    "admin.remember_key": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "remember_key",
+      "datatype": "bool",
+      "apply": "immediate",
+      "label": "Admin-Key nach Prüfung speichern",
+      "description": "Speichert einen erfolgreich geprüften Key in der Windows-Anmeldeinformationsverwaltung (kein Klartextfallback)."
+    },
+    "connection.target": {
+      "type": "setting",
+      "adapter": "connection",
+      "key": "target",
+      "datatype": "connection",
+      "apply": "explicit",
+      "label": "Serveradresse und Route",
+      "description": "Wird erst nach ausdrücklichem Übernehmen gewechselt (AP-04A). „Testen“ ändert nichts.",
+      "actions": {
+        "test": {
+          "adapter": "connection",
+          "name": "test"
+        },
+        "apply": {
+          "adapter": "connection",
+          "name": "apply"
+        }
+      },
+      "options": {
+        "schemes": [
+          "wss",
+          "ws"
+        ],
+        "default_scheme": "wss",
+        "endpoints": [
+          "/ws/v2"
+        ]
+      },
+      "source": {
+        "kind": "connection",
+        "ref": "server.url"
+      }
+    },
+    "action.reload": {
+      "type": "action",
+      "label": "Serverwerte neu laden",
+      "action": {
+        "adapter": "app",
+        "name": "reload"
+      },
+      "source": {
+        "kind": "action",
+        "ref": "load"
+      }
+    },
+    "action.reconnect_server": {
+      "type": "action",
+      "label": "Neu verbinden",
+      "action": {
+        "adapter": "app",
+        "name": "reconnect_server"
+      },
+      "source": {
+        "kind": "action",
+        "ref": "reconnect_server"
+      }
+    },
+    "action.admin_use_saved_key": {
+      "type": "action",
+      "label": "Gespeicherten Key verwenden",
+      "action": {
+        "name": "admin_use_saved_key"
+      },
+      "source": {
+        "kind": "action",
+        "ref": "load_credential"
+      }
+    },
+    "action.admin_delete_saved_key": {
+      "type": "action",
+      "label": "Gespeicherten Key löschen",
+      "action": {
+        "adapter": "admin",
+        "name": "delete_credential"
+      },
+      "source": {
+        "kind": "action",
+        "ref": "delete_credential"
+      },
+      "confirm": "Gespeicherten Admin-Key für diesen Server aus der Windows-Anmeldeinformationsverwaltung löschen?"
+    },
+    "action.history_clear": {
+      "type": "action",
+      "label": "Verlauf vollständig löschen",
+      "action": {
+        "adapter": "app",
+        "name": "history_clear"
+      },
+      "source": {
+        "kind": "action",
+        "ref": "history_clear"
+      },
+      "confirm": "Den gesamten lokalen Verlauf löschen? Das kann nicht rückgängig gemacht werden."
+    },
+    "action.mic_test": {
+      "type": "action",
+      "label": "Mikrofon 3 Sekunden testen",
+      "action": {
+        "adapter": "app",
+        "name": "microphone_test",
+        "params_from": {
+          "device": "local.audio.device",
+          "sample_rate": "local.audio.sample_rate"
+        }
+      },
+      "source": {
+        "kind": "action",
+        "ref": "microphone_test"
+      }
+    },
+    "action.led_reconnect": {
+      "type": "action",
+      "label": "ReSpeaker neu verbinden",
+      "action": {
+        "adapter": "app",
+        "name": "led_reconnect"
+      },
+      "source": {
+        "kind": "action",
+        "ref": "led_reconnect"
+      }
+    },
+    "action.show_logs": {
+      "type": "action",
+      "label": "Logs anzeigen",
+      "action": {
+        "name": "show_logs"
+      },
+      "source": {
+        "kind": "action",
+        "ref": "show_logs"
+      }
+    },
+    "action.clear_diagnostics": {
+      "type": "action",
+      "label": "Diagnosehistorie löschen",
+      "action": {
+        "adapter": "app",
+        "name": "clear_diagnostics"
+      },
+      "source": {
+        "kind": "action",
+        "ref": "clear_diagnostics"
+      },
+      "confirm": "Lokale Diagnosehistorie löschen?"
+    },
+    "info.connection_status": {
+      "type": "info",
+      "label": "Verbindungsstatus",
+      "source": {
+        "adapter_status": "profile"
+      }
+    },
+    "info.connection_detail": {
+      "type": "info",
+      "label": "Server",
+      "source": {
+        "value": {
+          "adapter": "profile",
+          "key": "status.server"
+        }
+      }
+    },
+    "info.trigger_status": {
+      "type": "info",
+      "label": "Triggerstatus",
+      "source": {
+        "value": {
+          "adapter": "profile",
+          "key": "status.trigger"
+        }
+      }
+    },
+    "info.session_status": {
+      "type": "info",
+      "label": "Sessionstatus",
+      "source": {
+        "value": {
+          "adapter": "profile",
+          "key": "status.session"
+        }
+      }
+    },
+    "info.admin_status": {
+      "type": "info",
+      "label": "Admin-Status",
+      "source": {
+        "value": {
+          "adapter": "admin",
+          "key": "status"
+        }
+      }
+    },
+    "info.feedback_status": {
+      "type": "info",
+      "label": "Feedbackprüfung",
+      "source": {
+        "value": {
+          "adapter": "feedback",
+          "key": "status"
+        }
+      }
+    },
+    "info.local_status": {
+      "type": "info",
+      "label": "Lokale Übernahme",
+      "source": {
+        "value": {
+          "adapter": "local",
+          "key": "status"
+        }
+      }
+    },
+    "info.admin_later": {
+      "type": "info",
+      "label": "Spätere Admin-Facetten",
+      "text": "Engines & Modelle, Modell-Lifecycle, Kroko-Lizenz und Serverlimits haben im Client noch keine Schreibschnittstelle. Sie sind inventarisiert und folgen als eigene Facetten; hier wird nichts simuliert."
+    }
+  },
+  "implicit": {
+    "implicit.verify": {
+      "source": {
+        "kind": "action",
+        "ref": "verify"
+      },
+      "covered_by": "auth:admin/server_admin (Prüfen im Authentifizierungsbereich)"
+    },
+    "implicit.patch_server": {
+      "source": {
+        "kind": "action",
+        "ref": "patch_server"
+      },
+      "covered_by": "write:admin (Übernehmen der Serverdefaults)"
+    },
+    "implicit.apply_profile": {
+      "source": {
+        "kind": "action",
+        "ref": "apply_profile"
+      },
+      "covered_by": "write:profile (Übernehmen von Triggern, Hotkeys und Sessionwünschen)"
+    },
+    "implicit.local_apply": {
+      "source": {
+        "kind": "action",
+        "ref": "local_apply"
+      },
+      "covered_by": "write:local, write:feedback (bestehender on_apply-Pfad)"
+    },
+    "implicit.history_refresh": {
+      "source": {
+        "kind": "action",
+        "ref": "history_refresh"
+      },
+      "covered_by": "element:history.table (Aktualisieren)"
+    },
+    "implicit.history_reinsert": {
+      "source": {
+        "kind": "action",
+        "ref": "history_reinsert"
+      },
+      "covered_by": "element:history.table (Erneut einfügen)"
+    },
+    "implicit.history_delete": {
+      "source": {
+        "kind": "action",
+        "ref": "history_delete"
+      },
+      "covered_by": "element:history.table (Eintrag löschen)"
+    },
+    "implicit.audio_devices": {
+      "source": {
+        "kind": "action",
+        "ref": "audio_devices"
+      },
+      "covered_by": "choices:local/audio_devices"
+    },
+    "implicit.test_server_candidate": {
+      "source": {
+        "kind": "action",
+        "ref": "test_server_candidate"
+      },
+      "covered_by": "connection.target action test"
+    },
+    "implicit.switch_server": {
+      "source": {
+        "kind": "action",
+        "ref": "switch_server"
+      },
+      "covered_by": "connection.target action apply"
+    }
+  }
+}
