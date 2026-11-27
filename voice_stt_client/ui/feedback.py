@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-import sys
 from typing import Callable, Optional
 from collections import OrderedDict
 
@@ -13,26 +12,31 @@ from PySide6.QtMultimedia import QSoundEffect
 
 from voice_stt_client.core.config import FeedbackConfig
 from voice_stt_client.core.feedback_mapping import SoundCueId, SoundEffect as MappedSoundEffect
+from voice_stt_client.core.feedback_sound_editing import (
+    SoundPathError,
+    package_resource_root,
+    resolve_sound_value,
+)
 
 logger = logging.getLogger("ui.feedback")
 
 
 def application_resource_root() -> Path:
     """Return the package root for source and PyInstaller data files."""
-    frozen_root = getattr(sys, "_MEIPASS", None)
-    if frozen_root:
-        # The spec installs config.yaml and WAVs under voice_stt_client/,
-        # whereas _MEIPASS itself is the outer extraction directory.
-        return Path(frozen_root) / "voice_stt_client"
-    return Path(__file__).resolve().parent.parent
+    return package_resource_root()
 
 
 def resolve_sound_asset(path_value: str, *, resource_root: Path | None = None) -> Path:
-    """Resolve an external absolute path or one bundled application asset."""
-    path = Path(path_value).expanduser()
-    if path.is_absolute():
-        return path
-    return (resource_root or application_resource_root()) / path
+    """Resolve an external absolute path or one bundled application asset.
+
+    Also understands SoundSelectionWidget references (``bundled:``/``external:``)
+    and refuses ambiguous or escaping relative paths with ``SoundPathError``
+    (a ``ValueError``) instead of handing them to the file system.
+    """
+    path = resolve_sound_value(path_value, resource_root=resource_root or application_resource_root())
+    if path is None:
+        raise SoundPathError("no sound configured")
+    return path
 
 
 class SoundFeedback(QObject):
@@ -80,7 +84,15 @@ class SoundFeedback(QObject):
         path_value = self._path_for_cue(effect.cue)
         if not path_value:
             return False
-        path = resolve_sound_asset(path_value, resource_root=self._resource_root)
+        try:
+            path = resolve_sound_asset(path_value, resource_root=self._resource_root)
+        except SoundPathError:
+            self._report_failure(
+                f"invalid:{effect.cue.value}",
+                "Sound path for cue %s is not usable.",
+                effect.cue.value,
+            )
+            return False
         if not path.is_file():
             self._report_failure(
                 f"missing:{effect.cue.value}:{path}",
