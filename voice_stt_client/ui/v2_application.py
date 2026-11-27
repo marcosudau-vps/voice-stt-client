@@ -138,6 +138,22 @@ class V2DesktopApplication(DesktopApplication):
                 candidate.server.url = v2_endpoint(old.server.url)
                 self._profile_transaction = (token, old_controls, old)
                 reply.set_result((token, candidate, old))
+            elif operation == 'server_prepare':
+                # AP-04A: confirmed switch; endpoint and admitted profile only,
+                # no hotkey change. Same commit/rollback token as a profile.
+                if self._shutting_down:
+                    raise SettingsError('core_unavailable')
+                if self._profile_transaction is not None or self._pending_config is not None:
+                    raise SettingsError('settings_busy')
+                server, profile = payload
+                old = deepcopy(self.config)
+                candidate = deepcopy(old)
+                candidate.server = deepcopy(server)
+                candidate.v2_profile = asdict(profile)
+                candidate._v2_migration_source = {'v2_profile': asdict(profile)}
+                token = uuid.uuid4().hex
+                self._profile_transaction = (token, None, old)
+                reply.set_result((token, candidate, old))
             elif operation == 'profile_commit':
                 token, candidate = payload
                 if self._profile_transaction is None or self._profile_transaction[0] != token:
@@ -150,7 +166,7 @@ class V2DesktopApplication(DesktopApplication):
             elif operation == 'profile_rollback':
                 if self._profile_transaction is not None and self._profile_transaction[0] == payload:
                     _, controls, old = self._profile_transaction
-                    if not self.hotkeys.apply(controls):
+                    if controls is not None and not self.hotkeys.apply(controls):
                         self.last_apply_error = 'Die bisherigen Hotkeys konnten nicht wiederhergestellt werden.'
                     self.config = old
                     self._profile_transaction = None
@@ -246,6 +262,11 @@ class V2DesktopApplication(DesktopApplication):
         self.bridge.reconnect_server()
 
     def _on_command_completed(self, name, result):
+        if name == 'switch_server' and isinstance(result, CommandResult) and result.success:
+            # The old settings lease is origin-bound and was invalidated in
+            # core; an open settings view gets a fresh lease for the new one.
+            if self._settings_port is not None and self._settings_port._open and not self._shutting_down:
+                self._settings_port.open()
         if isinstance(result, CommandResult) and result.status == 'apply_choice_required':
             self.show_settings()
             if self.settings_dialog:

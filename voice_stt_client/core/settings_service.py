@@ -36,6 +36,8 @@ SUPPRESSION_KEYS = ("runtimeSuppression.manual", "runtimeSuppression.wakeWord")
 SERVER_KEYS = ("wakeWord.inferenceBackend", "wakeWord.globalDisabledIds")
 SESSION_KEYS = (*NA_KEYS, *UNSUPPORTED_SESSION, "wakeWord.selection", *SUPPRESSION_KEYS)
 SERVER_DEFAULT_KEYS = (*NA_KEYS, *UNSUPPORTED_SESSION, *SERVER_KEYS)
+# Public, unauthenticated candidate reads (AP-04A server probe). GET only.
+PROBE_ROUTES = ("/health", "/api/v2/info")
 
 
 class SettingsError(ValueError):
@@ -96,7 +98,8 @@ class SettingsHTTP:
 
     async def request(self, method, path, *, body=None, admin_key=None):
         if method not in ("GET", "PATCH", "POST") or path not in (
-                "/api/v2/settings/schema", "/api/v2/settings/server", "/api/v2/wake-words", "/api/v2/wake-words/refresh"):
+                "/api/v2/settings/schema", "/api/v2/settings/server", "/api/v2/wake-words", "/api/v2/wake-words/refresh",
+                *PROBE_ROUTES) or path in PROBE_ROUTES and (method != "GET" or admin_key is not None):
             raise SettingsError("unsupported_http_route")
         async with self._lock:
             if self._worker is not None:
@@ -269,6 +272,50 @@ class WakeCatalog:
         return tuple(dict.fromkeys(ids))
 
 
+def _parse_server(body):
+    try:
+        parsed = p.decode_server_settings(body)
+        body = p._thaw(parsed.payload)
+    except p.ProtocolError:
+        raise SettingsError("invalid_server_settings")
+    requested, effective = {}, {}
+    try:
+        for entry in body["settings"]:
+            key = entry["key"]
+            if key in requested:
+                raise ValueError
+            requested[key], effective[key] = entry["requestedValue"], entry["effectiveValue"]
+    except (KeyError, TypeError, ValueError):
+        raise SettingsError("invalid_server_values") from None
+    if not set(SERVER_DEFAULT_KEYS).issubset(requested):
+        raise SettingsError("incomplete_server_defaults")
+    return body["settingsRevision"], requested, effective
+
+
+def parse_metadata(schema, server, catalog, *, target_revision=0):
+    """Pure validation of one origin's schema/server/catalog bodies.
+
+    Shared by the live settings service and the isolated candidate probe, so
+    both apply exactly the same contract. Returns (definitions, revision,
+    requested, effective, WakeCatalog); raises SettingsError otherwise.
+    """
+    try:
+        schema = p._thaw(p.decode_settings_schema(schema).payload)
+    except p.ProtocolError:
+        raise SettingsError("invalid_schema") from None
+    parsed = [Setting.parse(x) for x in schema["settings"]]
+    definitions = {x.key: x for x in parsed}
+    if len(definitions) != len(parsed) or not set((*SESSION_KEYS, *SERVER_KEYS)).issubset(definitions):
+        raise SettingsError("incomplete_schema")
+    revision, requested, effective = _parse_server(server)
+    if (schema.get("serverCommit"), schema.get("serverVersion")) != (server.get("serverCommit"), server.get("serverVersion")):
+        raise SettingsError("server_identity_changed")
+    parsed_catalog = WakeCatalog.parse(catalog)
+    if parsed_catalog.revision < target_revision:
+        raise SettingsError("stale_catalog_response")
+    return definitions, revision, requested, effective, parsed_catalog
+
+
 @dataclass(frozen=True)
 class SettingsReport:
     generation: int
@@ -386,20 +433,8 @@ class SettingsService:
             server = await self._get("/api/v2/settings/server")
             catalog = await self._get("/api/v2/wake-words")
             self._guard(generation, binding)
-            try:
-                schema = p._thaw(p.decode_settings_schema(schema).payload)
-            except p.ProtocolError:
-                raise SettingsError("invalid_schema") from None
-            parsed = [Setting.parse(x) for x in schema["settings"]]
-            definitions = {x.key: x for x in parsed}
-            if len(definitions) != len(parsed) or not set((*SESSION_KEYS, *SERVER_KEYS)).issubset(definitions):
-                raise SettingsError("incomplete_schema")
-            revision, requested, effective = self._parse_server(server)
-            if (schema.get("serverCommit"), schema.get("serverVersion")) != (server.get("serverCommit"), server.get("serverVersion")):
-                raise SettingsError("server_identity_changed")
-            parsed_catalog = WakeCatalog.parse(catalog)
-            if parsed_catalog.revision < self._catalog_target_revision:
-                raise SettingsError("stale_catalog_response")
+            definitions, revision, requested, effective, parsed_catalog = parse_metadata(
+                schema, server, catalog, target_revision=self._catalog_target_revision)
             self.schema, self.server_revision = definitions, revision
             self.server_requested, self.server_effective = requested, effective
             # Retain the immutable cache object for an unchanged revision.
@@ -411,23 +446,7 @@ class SettingsService:
 
     @staticmethod
     def _parse_server(body):
-        try:
-            parsed = p.decode_server_settings(body)
-            body = p._thaw(parsed.payload)
-        except p.ProtocolError:
-            raise SettingsError("invalid_server_settings")
-        requested, effective = {}, {}
-        try:
-            for entry in body["settings"]:
-                key = entry["key"]
-                if key in requested:
-                    raise ValueError
-                requested[key], effective[key] = entry["requestedValue"], entry["effectiveValue"]
-        except (KeyError, TypeError, ValueError):
-            raise SettingsError("invalid_server_values") from None
-        if not set(SERVER_DEFAULT_KEYS).issubset(requested):
-            raise SettingsError("incomplete_server_defaults")
-        return body["settingsRevision"], requested, effective
+        return _parse_server(body)
 
     async def _refresh_after_availability(self, binding):
         try:
@@ -618,13 +637,21 @@ class SettingsService:
         self._publish()
         return p._freeze(body)
 
-    async def patch_server(self, changes, *, admin_key):
+    def _require_origin(self, origin):
+        # An admin key belongs to exactly one origin. A server switch rebinds
+        # http under _server_lock, so inside the lock this check is stable.
+        if origin is not None and self.http.origin != origin:
+            raise SettingsError("server_origin_changed")
+
+    async def patch_server(self, changes, *, admin_key, origin=None):
         """Single explicit admin transaction. Any error reloads; never auto-retry.
 
         Call again only after a deliberate user transaction. An uncertain PATCH
         outcome is returned as an error even if the read finds the desired value.
+        ``origin`` binds the key to the origin it was entered/verified for.
         """
         async with self._server_lock:
+            self._require_origin(origin)
             generation = self.session.generation
             await self.read_server()
             self._validate_changes(changes, "server", changes)
@@ -654,7 +681,7 @@ class SettingsService:
                 raise SettingsError("server_patch_not_confirmed")
             return p._freeze(body)
 
-    async def verify_admin(self, admin_key):
+    async def verify_admin(self, admin_key, *, origin=None):
         """Guarded no-change transaction, with one conflict reread/recheck.
 
         Select the value *after* the read, under the server transaction lock.
@@ -662,6 +689,7 @@ class SettingsService:
         stale keycheck into a write). Public reads alone are not authentication.
         """
         async with self._server_lock:
+            self._require_origin(origin)
             generation = self.session.generation
             for attempt in range(2):
                 await self.read_server()
@@ -685,6 +713,31 @@ class SettingsService:
                         or response.body.get("values", {}).get(key) != value):
                     raise SettingsError("admin_check_not_no_change")
                 return revision
+
+    async def rebind_origin(self, http, profile):
+        """Bind a stopped transport's settings authority to another origin.
+
+        Waits for in-flight metadata loads and admin transactions of the old
+        origin, then drops every origin-bound cache (schema, server revision
+        and values, catalog/revision, snapshot). The next prepare() reloads
+        them from the new origin. Profile intent is the caller's copy.
+        """
+        if self.session.binding is not None:
+            raise RuntimeError("rebind settings only while the transport is stopped")
+        async with self._server_lock, self._metadata_lock:
+            tasks = [task for task in (self._refresh_task, self._session_refresh_task) if task]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self.http, self.profile = http, deepcopy(profile)
+            self.schema, self.server_revision = {}, None
+            self.server_requested, self.server_effective = {}, {}
+            self.catalog, self.catalog_stale = None, True
+            self._catalog_target_revision = 0
+            self._snapshot = None
+            self._refresh_requested = False
+            self.last_metadata_error = None
+        self._publish()
 
     async def close(self):
         tasks = [task for task in (self._refresh_task, self._session_refresh_task) if task]

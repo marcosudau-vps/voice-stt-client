@@ -14,6 +14,7 @@ from voice_stt_client.core.v2_runtime import V2Runtime
 from voice_stt_client.core.v2_controls import ControlSlot, plan_control
 from voice_stt_client.core.controller import CommandResult
 from voice_stt_client.core.settings_service import SettingsError
+from voice_stt_client.core.settings_ui_service import apply_context
 from voice_stt_client.core.observability.ingress import NULL_INGRESS
 from voice_stt_client.core.audio_capture import AudioCapture
 from .core_bridge import CoreBridge
@@ -28,6 +29,7 @@ class V2CoreBridge(CoreBridge):
         def factory(cfg):
             runtime = (runtime_factory(cfg) if runtime_factory else V2Runtime(cfg, observability=observability))
             runtime.persist_profile = self._persist_profile
+            runtime.persist_server = self._persist_server
             return runtime
         super().__init__(deepcopy(config), factory, parent, observability)
         self._published_view = None
@@ -47,7 +49,19 @@ class V2CoreBridge(CoreBridge):
 
     async def _persist_profile(self, profile):
         """Only native registration/config projection in Qt, disk on a worker."""
-        token, candidate, old = await self._qt('profile_prepare', profile)
+        await self._persist_candidate('profile_prepare', profile)
+
+    async def _persist_server(self, server, profile):
+        """AP-04A: commit a confirmed server switch into the Qt-owned config.
+
+        Qt builds the candidate from its authoritative config (local
+        preferences included), so later local/profile applies carry the new
+        endpoint. Disk on a worker; rollback restores the previous file.
+        """
+        await self._persist_candidate('server_prepare', (server, profile))
+
+    async def _persist_candidate(self, prepare, payload):
+        token, candidate, old = await self._qt(prepare, payload)
         saved = False
         try:
             await asyncio.to_thread(candidate.save_user)
@@ -119,6 +133,43 @@ class V2CoreBridge(CoreBridge):
         return self.press_control(ControlSlot.PRIMARY)
 
     toggle_dictation = primary_dictation_action
+
+    # -- AP-04A server switch port (UI-independent; later DSW adapter) -------
+
+    def server_switch_context(self):
+        """Qt-side ApplyContext from the last published view, or None.
+
+        The core revalidates it; a stale context yields apply_context_changed.
+        """
+        view = self._published_view
+        if view is None:
+            return None
+        return apply_context(view.generation, view.session_id, view.mirror)
+
+    def _submit_call(self, name, call):
+        command_id, correlation_id = self._new_command_ids()
+        self._observe_command_requested(name, command_id, correlation_id)
+        loop, runtime = self._get_target()
+        if loop is None or runtime is None or loop.is_closed():
+            return self._reject_command(name, command_id, correlation_id)
+        def schedule():
+            task = loop.create_task(call(runtime))
+            task.add_done_callback(lambda done: self._finish_async_command(name, done, command_id, correlation_id))
+        try:
+            loop.call_soon_threadsafe(schedule)
+            return True
+        except RuntimeError:
+            return self._reject_command(name, command_id, correlation_id)
+
+    def test_server_candidate(self, base_url, route='/ws/v2'):
+        """Result: command_completed('test_server_candidate', ServerProbeResult)."""
+        return self._submit_call('test_server_candidate',
+                                 lambda runtime: runtime.test_server_candidate(base_url, route))
+
+    def switch_server(self, base_url, route='/ws/v2', *, context, choice=None, drain_choice=None):
+        """Result: command_completed('switch_server', ServerSwitchResult)."""
+        return self._submit_call('switch_server', lambda runtime: runtime.switch_server(
+            base_url, route, context=context, choice=choice, drain_choice=drain_choice))
 
     def apply_runtime_config(self, candidate, *, settings_correlation_id=None):
         return super().apply_runtime_config(deepcopy(candidate), settings_correlation_id=settings_correlation_id)

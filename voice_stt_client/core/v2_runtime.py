@@ -25,10 +25,13 @@ from .observability.adapters.server_live import ServerLiveAdapter
 from .observability.ingress import NULL_INGRESS
 from .reinsertion import TranscriptReinsertionService
 from .session_coordinator import DualSessionCoordinator
+from .command_tracker import CommandFailure, TransportLost
 from .settings_service import SettingsService, SettingsHTTP, SettingsError
-from .settings_ui_service import SettingsUISession
+from .settings_ui_service import ApplyChoice, SettingsUISession, apply_context
 from .text_injector import TextInjectionQueue, CtypesWindowsInjectionBackend
-from .v2_controls import ControlConfig, ControlSlot
+from .v2_controls import ControlConfig, ControlIntent, ControlSlot
+from .v2_server_switch import (PROBE_TIMEOUT, ServerProbeResult, ServerSwitchResult,
+    normalize_server_candidate, probe_server_candidate, same_endpoint)
 from .v2_feedback import V2FeedbackConnection
 from .v2_media import V2MediaConnection
 from .v2_mirror import V2MirrorConnection
@@ -82,8 +85,17 @@ class RuntimeView:
 class V2Runtime:
     def __init__(self, config: AppConfig, *, connector=None, http=None, audio=None,
                  backend=None, history_manager=None, observability=NULL_INGRESS,
-                 persist_profile=None, transport_config=None):
+                 persist_profile=None, transport_config=None, http_factory=None,
+                 switch_timeout=45, switch_wait_timeout=30, probe_timeout=PROBE_TIMEOUT):
         self.config = deepcopy(config)
+        # AP-04A: candidate/origin HTTP is a fresh SettingsHTTP per origin.
+        # Only the HTTP boundary is injectable; switch logic is not.
+        self._http_factory = http_factory or SettingsHTTP
+        self.persist_server = None
+        self.switch_timeout, self.switch_wait_timeout = switch_timeout, switch_wait_timeout
+        self.probe_timeout = probe_timeout
+        self._switch_lock = asyncio.Lock()
+        self._settings_leases = []
         self.observability = observability
         self._observe = ClientEventEmitter(observability, component='controller')
         self.on_snapshot_change = self.on_feedback_event = self.on_feedback_decision = None
@@ -242,6 +254,9 @@ class V2Runtime:
     async def _persist(self, profile):
         if self.persist_profile is None:
             raise SettingsError('profile_persistence_required')
+        if self._switch_lock.locked():
+            # The switch owns the profile/origin binding until its outcome.
+            raise SettingsError('server_switch_in_progress')
         async def commit():
             value = self.persist_profile(deepcopy(profile))
             if inspect.isawaitable(value):
@@ -266,8 +281,11 @@ class V2Runtime:
     def settings_ui_session(self):
         if self._closing:
             raise SettingsError('core_unavailable')
-        return SettingsUISession(self.settings, self.controls, self.mirror,
+        session = SettingsUISession(self.settings, self.controls, self.mirror,
             persist_profile=self._persist)
+        # Leases are origin-bound; a committed switch invalidates all of them.
+        self._settings_leases = [s for s in self._settings_leases if s.active] + [session]
+        return session
 
     def request_initial_auto_start(self):
         self._initial_auto_start = True
@@ -277,13 +295,15 @@ class V2Runtime:
         self.is_running = True
         try:
             await asyncio.to_thread(self.queue.start)
-            self._runner = asyncio.create_task(self.session.run(), name='v2-runtime-transport')
+            self._runner = runner = asyncio.create_task(self.session.run(), name='v2-runtime-transport')
             # BLOCKED keeps the desktop/settings alive for an explicit repair.
             stopped = asyncio.create_task(self._stop.wait())
             try:
-                done, _ = await asyncio.wait((stopped, self._runner), return_when=asyncio.FIRST_COMPLETED)
-                if self._runner in done and not self._stop.is_set():
-                    await self._runner
+                done, _ = await asyncio.wait((stopped, runner), return_when=asyncio.FIRST_COMPLETED)
+                # A runner deliberately stopped for a server switch is not a
+                # runtime failure; real transport exceptions still propagate.
+                if runner in done and not self._stop.is_set() and not runner.cancelled():
+                    await runner
             finally:
                 stopped.cancel()
                 await asyncio.gather(stopped, return_exceptions=True)
@@ -347,6 +367,11 @@ class V2Runtime:
     async def reconnect_server(self):
         if self._closing:
             return CommandResult(False, 'core_unavailable')
+        if self._switch_lock.locked():
+            return CommandResult(False, 'server_switch_in_progress')
+        return await self._reconnect_current()
+
+    async def _reconnect_current(self):
         v = self.mirror.mirror.view
         if v.input.activation_id or any(a.status == 'draining' for a in v.activations.values()):
             return CommandResult(False, 'apply_choice_required', 'Eingabe oder Ergebnisse offen; V2-Einstellungen verwenden.')
@@ -355,6 +380,295 @@ class V2Runtime:
         elif self._runner is None or self._runner.done():
             self._runner = asyncio.create_task(self.session.run(), name='v2-runtime-transport')
         return CommandResult(True, 'reconnecting')
+
+    # -- AP-04A: V2 server switch ------------------------------------------
+    #
+    # One serialized transaction on the core loop. The existing transport is
+    # reused: a new origin is bound only while it is stopped, and its strictly
+    # increasing generation invalidates every old binding, pending command,
+    # callback, event and snapshot. Persistence follows confirmed admission.
+
+    def server_switch_context(self):
+        """Fresh ApplyContext a destructive switch decision must be bound to."""
+        binding = self.session.binding
+        return apply_context(self.session.generation, binding.session_id if binding else None,
+                             self.mirror.mirror.view)
+
+    async def test_server_candidate(self, base_url, route='/ws/v2'):
+        """Non-destructive candidate test; never touches session or config."""
+        if self._closing:
+            return ServerProbeResult(False, 'core_unavailable')
+        try:
+            candidate = normalize_server_candidate(base_url, route)
+        except SettingsError as error:
+            return ServerProbeResult(False, 'invalid_candidate', error=error.code)
+        task = asyncio.current_task()
+        self._commands.add(task)
+        try:
+            return await self._probe(candidate)
+        finally:
+            self._commands.discard(task)
+
+    async def _probe(self, candidate):
+        try:
+            http = self._http_factory(candidate.url)
+        except SettingsError as error:
+            return ServerProbeResult(False, 'invalid_candidate', candidate=candidate.url, error=error.code)
+        return await probe_server_candidate(http, candidate, deepcopy(self.settings.profile),
+            current_url=self.session.config.url, timeout=self.probe_timeout)
+
+    async def switch_server(self, base_url, route='/ws/v2', *, context=None, choice=None, drain_choice=None):
+        """Explicit, serialized switch to another V2 server.
+
+        ``context`` must be the caller's fresh server_switch_context(). An
+        open input needs ``choice`` cancel|finish (defer: nothing changes);
+        open result drains need ``drain_choice`` wait|discard. Returns the
+        actual end state; failure after the switch began rolls back.
+        """
+        if self._closing:
+            return ServerSwitchResult(False, 'core_unavailable')
+        try:
+            candidate = normalize_server_candidate(base_url, route)
+        except SettingsError as error:
+            return ServerSwitchResult(False, 'invalid_candidate', error=error.code)
+        if self._switch_lock.locked():
+            return ServerSwitchResult(False, 'server_switch_in_progress', candidate=candidate.url)
+        task = asyncio.current_task()
+        self._commands.add(task)
+        result = ServerSwitchResult(False, 'cancelled', candidate=candidate.url)
+        try:
+            async with self._switch_lock:
+                async with self._apply_lock:
+                    result = await self._switch(candidate, context, choice, drain_choice)
+            return result
+        finally:
+            self._commands.discard(task)
+            binding = self.session.binding
+            self._observe.audit('client.connection.server_switch', details=dict(
+                status=result.status, success=result.success, error=result.error,
+                rollback_error=result.rollback_error, same_endpoint=result.status == 'same_server'),
+                session_id=binding.session_id if binding else None, generation=self.session.generation)
+
+    def _switch_result(self, success, status, candidate, **fields):
+        binding = self.session.binding
+        fields.setdefault('connected_url', self.session.config.url)
+        fields.setdefault('persisted_url', self.config.server.url)
+        return ServerSwitchResult(success, status, fields.pop('message', None), candidate=candidate.url,
+            generation=self.session.generation, session_id=binding.session_id if binding else None, **fields)
+
+    async def _switch(self, candidate, context, choice, drain_choice):
+        if same_endpoint(candidate.url, self.session.config.url):
+            # A -> A is the existing reconnect, including its open-input guard.
+            outcome = await self._reconnect_current()
+            return self._switch_result(outcome.success, 'same_server' if outcome.success else outcome.status,
+                candidate, message=outcome.message, context=self.server_switch_context())
+        try:
+            choice = ApplyChoice(choice) if choice is not None else None
+        except ValueError:
+            return self._switch_result(False, 'invalid_choice', candidate)
+        if drain_choice not in (None, 'wait', 'discard'):
+            return self._switch_result(False, 'invalid_choice', candidate)
+        if any(lease.active and lease._lock.locked() for lease in self._settings_leases):
+            return self._switch_result(False, 'settings_busy', candidate)
+        probe = await self._probe(candidate)
+        if not probe.success:
+            status = 'profile_repair_required' if probe.status == 'profile_repair_required' else 'candidate_rejected'
+            return self._switch_result(False, status, candidate, probe=probe, error=probe.error, repairs=probe.repairs)
+        current = self.server_switch_context()
+        # Without an admitted session nothing can be destroyed; only the
+        # backoff generation may have advanced since the caller's snapshot.
+        unbound = (type(context) is type(current) and context.session_id is None and current.session_id is None
+                   and not current.activation_id and not current.drain_ids)
+        if context != current and not unbound:
+            return self._switch_result(False, 'apply_context_changed', candidate, probe=probe, context=current)
+        if current.activation_id and choice is None:
+            return self._switch_result(False, 'activation_choice_required', candidate, probe=probe, context=current)
+        if choice == ApplyChoice.DEFER:
+            # A server is never persisted as an unconfirmed future wish.
+            return self._switch_result(False, 'deferred', candidate, probe=probe, context=current)
+        if current.drain_ids and drain_choice not in ('wait', 'discard'):
+            return self._switch_result(False, 'drain_choice_required', candidate, probe=probe, context=current)
+        if self._closing:
+            return self._switch_result(False, 'cancelled', candidate, probe=probe)
+        try:
+            await self._quiesce_for_switch(current, choice, drain_choice)
+        except SettingsError as error:
+            return self._switch_result(False, error.code, candidate, probe=probe, context=self.server_switch_context())
+        except (TransportLost, CommandFailure, TimeoutError, OSError):
+            return self._switch_result(False, 'apply_context_changed', candidate, probe=probe,
+                                       context=self.server_switch_context())
+        return await self._rebind_and_connect(candidate, probe)
+
+    async def _quiesce_for_switch(self, current, choice, drain_choice):
+        """Same CANCEL/FINISH/wait/discard semantics as a profile apply."""
+        binding = self.session.binding
+        if binding is None:
+            return  # Not admitted: no input, drain or injection can be open.
+        async def settled():
+            # A routine snapshot clarification (e.g. after activation.started)
+            # is transient; a lost/replaced binding is a changed context.
+            while True:
+                view = self.mirror.mirror.view
+                if self.session.binding is not binding:
+                    raise SettingsError('apply_context_changed')
+                if self.session.is_ready and view.operations_ready and not view.snapshot_pending:
+                    return
+                await asyncio.sleep(.02)
+        try:
+            await asyncio.wait_for(settled(), self.switch_wait_timeout)
+        except TimeoutError:
+            raise SettingsError('apply_context_changed') from None
+        desired = self.controls.pause_view
+        desired = (desired.desired_manual, desired.desired_wake_word)
+        quiesced = False
+        try:
+            # No new manual/wake activation may start on A from here on.
+            await self.controls.set_pause('manual', True)
+            await self.controls.set_pause('wakeWord', True)
+            await self.settings.refresh_session(binding)
+            allowed = set(current.drain_ids) | {current.activation_id}
+            context = self.server_switch_context()
+            if context.activation_id != current.activation_id or set(context.drain_ids) - allowed:
+                raise SettingsError('apply_context_changed')
+            if current.activation_id:
+                action = 'cancel' if choice == ApplyChoice.CANCEL else 'finish'
+                intent = ControlIntent(current.generation, current.session_id, action, current.activation_id)
+                result = await self.controls.control(action, intent=intent)
+                if result is None or not result.ack.accepted:
+                    raise SettingsError('activation_close_rejected')
+            async def wait_safe():
+                while True:
+                    if self._closing:
+                        raise SettingsError('cancelled')
+                    if self.session.binding is not binding:
+                        raise TransportLost('server switch source lost')
+                    v, ctx = self.mirror.mirror.view, self.server_switch_context()
+                    if v.input.activation_id not in (None, current.activation_id) or set(ctx.drain_ids) - allowed:
+                        raise SettingsError('apply_context_changed')
+                    # Finals already reserved stay in the local queue and
+                    # are injected exactly once; only server drains matter.
+                    if (v.operations_ready and not v.snapshot_pending and v.input.activation_id is None
+                            and (drain_choice == 'discard' or not ctx.drain_ids)):
+                        return
+                    await asyncio.sleep(.02)
+            try:
+                await asyncio.wait_for(wait_safe(), self.switch_wait_timeout)
+            except TimeoutError:
+                raise SettingsError('drain_pending_retry') from None
+            quiesced = True
+        finally:
+            if quiesced:
+                # Run-memory intent only; the next bootstrap restores it.
+                self.controls._desired = desired
+                self.session.set_desired_suppression(*desired)
+            else:
+                await self.controls.set_pause('manual', desired[0])
+                await self.controls.set_pause('wakeWord', desired[1])
+
+    async def _stop_transport(self):
+        await self.session.stop()
+        runner = self._runner
+        if runner is not None:
+            await asyncio.gather(runner, return_exceptions=True)
+
+    def _start_transport(self):
+        self._runner = asyncio.create_task(self.session.run(), name='v2-runtime-transport')
+
+    async def _bind_endpoint(self, transport_config, http, profile, server):
+        await self.settings.rebind_origin(http, profile)
+        self.session.config = transport_config
+        await self.logs.update_config(replace(server, url=transport_config.url), self.config.event_stream)
+
+    async def _await_admission(self, start_generation, timeout):
+        """None once the new binding is ready, else a safe failure code."""
+        deadline = asyncio.get_running_loop().time() + timeout
+        runner = self._runner
+        while True:
+            if self._closing:
+                return 'cancelled'
+            status = self.session.status
+            if self.is_ready and self.session.generation > start_generation:
+                return None
+            # BLOCKED ends the runner; a status from before the new run is stale.
+            if runner is None or runner.done():
+                return status.reason or 'transport_stopped'
+            if status.state == V2TransportState.BACKOFF and status.generation > start_generation:
+                return status.reason or 'connection_failed'
+            if asyncio.get_running_loop().time() >= deadline:
+                return 'admission_timeout'
+            await asyncio.sleep(.02)
+
+    async def _commit_server(self, candidate):
+        server = replace(self.config.server, url=candidate.url, health_url=candidate.health_url)
+        profile = deepcopy(self.settings.profile)
+        if self.persist_server is not None:
+            value = self.persist_server(deepcopy(server), deepcopy(profile))
+            if inspect.isawaitable(value):
+                await value
+        else:
+            new = deepcopy(self.config)
+            new.server, new.v2_profile = server, asdict(profile)
+            await asyncio.to_thread(new.save_user)
+        self.config.server, self.config.v2_profile = server, asdict(profile)
+
+    async def _rebind_and_connect(self, candidate, probe):
+        old_tc, old_http = self.session.config, self.settings.http
+        old_profile, old_server = deepcopy(self.settings.profile), deepcopy(self.config.server)
+        new_server = replace(old_server, url=candidate.url, health_url=candidate.health_url)
+        committed = False
+        try:
+            new_http = self._http_factory(candidate.url)
+            await self._stop_transport()
+            start = self.session.generation
+            await self._bind_endpoint(replace(old_tc, url=candidate.url), new_http, old_profile, new_server)
+            self._start_transport()
+            failure = await self._await_admission(start, self.switch_timeout)
+            if failure is None:
+                accepted = self.session.binding.accepted.payload
+                identity = dict(serverVersion=accepted.get('serverVersion'), serverCommit=accepted.get('serverCommit'))
+                if identity['serverCommit'] != probe.identity.get('serverCommit'):
+                    failure = 'server_identity_changed'
+            if failure is None:
+                try:
+                    async def commit():
+                        nonlocal committed
+                        await self._commit_server(candidate)
+                        committed = True
+                    await self._transaction(commit)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    failure = 'persistence_failed'
+            if failure is None:
+                for lease in self._settings_leases:
+                    lease.invalidate()
+                self._settings_leases = []
+                self._publish()
+                return self._switch_result(True, 'switched', candidate, probe=probe, identity=identity)
+            if failure == 'cancelled':
+                raise asyncio.CancelledError
+            return await self._rollback(candidate, probe, failure, old_tc, old_http, old_profile, old_server)
+        except asyncio.CancelledError:
+            if not committed:
+                # Shutdown/abort: no I/O; leave the old endpoint bound in memory.
+                self.session.config, self.settings.http = old_tc, old_http
+                self.settings.profile = old_profile
+            raise
+
+    async def _rollback(self, candidate, probe, failure, old_tc, old_http, old_profile, old_server):
+        """Return to A's endpoint and persisted settings; report honestly."""
+        await self._stop_transport()
+        start = self.session.generation
+        await self._bind_endpoint(old_tc, old_http, old_profile, old_server)
+        self._start_transport()
+        rollback_failure = await self._await_admission(start, self.switch_timeout)
+        if rollback_failure == 'cancelled':
+            raise asyncio.CancelledError
+        self._publish()
+        # On rollback_failed the transport keeps its normal reconnect/backoff
+        # (or BLOCKED for repair) to A; nothing claims a connection.
+        return self._switch_result(False, 'rolled_back' if rollback_failure is None else 'rollback_failed',
+            candidate, probe=probe, error=failure, rollback_error=rollback_failure)
 
     def _apply_observability(self, config):
         try:
@@ -368,6 +682,8 @@ class V2Runtime:
         """Local preferences only; triggers/settings go through SettingsUISession."""
         if self._closing:
             return CommandResult(False, 'core_unavailable')
+        if self._switch_lock.locked():
+            return CommandResult(False, 'server_switch_in_progress')
         return await self._transaction(lambda: self._apply_runtime_config(deepcopy(candidate), correlation_id))
 
     async def _apply_runtime_config(self, candidate, correlation_id):

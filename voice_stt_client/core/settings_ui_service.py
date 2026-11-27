@@ -36,6 +36,17 @@ class ApplyContext:
     drain_ids: tuple[str, ...]
 
 
+def apply_context(generation, session_id, view):
+    """Identity of open input and result drains a destructive choice binds to.
+
+    Shared by profile apply and server switch (AP-04A); also computable on Qt
+    from a published RuntimeView, then revalidated on the core loop.
+    """
+    drain = tuple(sorted(key for key, a in view.activations.items()
+                         if key != view.input.activation_id and a.status not in ACTIVATION_TERMINALS))
+    return ApplyContext(generation, session_id, view.input.activation_id, drain)
+
+
 @dataclass(frozen=True)
 class SettingsUIView:
     origin: str
@@ -100,12 +111,9 @@ class SettingsUISession:
             raise TransportLost("settings UI context changed")
 
     def context(self):
-        view = self.mirror.mirror.view
         binding = self.settings.session.binding
-        drain = tuple(sorted(key for key, a in view.activations.items()
-                             if key != view.input.activation_id and a.status not in ACTIVATION_TERMINALS))
-        return ApplyContext(self.settings.session.generation, binding.session_id if binding else None,
-                            view.input.activation_id, drain)
+        return apply_context(self.settings.session.generation, binding.session_id if binding else None,
+                             self.mirror.mirror.view)
 
     def view(self):
         self._guard()
@@ -149,7 +157,7 @@ class SettingsUISession:
         candidate = key or self._key
         if not isinstance(candidate, str) or not candidate or "\r" in candidate or "\n" in candidate:
             raise SettingsError("admin_key_required")
-        await self.settings.verify_admin(candidate)
+        await self.settings.verify_admin(candidate, origin=self.origin)
         with self._lease_lock:
             self._guard(generation)
             self._key = candidate
@@ -178,9 +186,12 @@ class SettingsUISession:
         if not self._key or self._verified_generation != generation:
             raise SettingsError("admin_check_required")
         try:
-            await self.settings.patch_server(changes, admin_key=self._key)
+            await self.settings.patch_server(changes, admin_key=self._key, origin=self.origin)
         except SettingsError as error:
             if error.status in (401, 403):
+                self._verified_generation = None
+            if error.code == "server_origin_changed":
+                self._key = None
                 self._verified_generation = None
             raise
         self._guard(generation)
