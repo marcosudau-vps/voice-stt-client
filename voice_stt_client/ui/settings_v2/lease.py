@@ -11,6 +11,10 @@
 * ``rebuild`` opens a fresh lease (new epoch, new ``SettingsUISession``):
   used to revoke admin permission and after an origin change. The previous
   lease's key and verification end with it.
+* ``lease_lost`` is emitted when the core reports the lease itself as ended
+  (``dialog_closed``/``server_origin_changed`` outside an open), e.g. after a
+  server switch started elsewhere. The page then rebuilds once; nothing of
+  the old lease is carried over.
 """
 from __future__ import annotations
 
@@ -31,6 +35,9 @@ class SettingsLease(QObject):
     view_changed = Signal(object)       # SettingsUIView, GUI thread
     reply_received = Signal(object)     # every UIReply (diagnostics/tests)
     availability_changed = Signal(bool, str)
+    lease_lost = Signal(str)
+
+    LOST_CODES = ("dialog_closed", "server_origin_changed")
 
     INSPECT_INTERVAL_MS = 2500
 
@@ -136,6 +143,8 @@ class SettingsLease(QObject):
         elif reply.error in ("core_unavailable", "dialog_closed", "settings_operation_failed"):
             self._set_available(False, reply.error)
         callback(reply)
+        if reply.error in self.LOST_CODES and operation != "load" and not self._closed:
+            self.lease_lost.emit(reply.error)
 
     def _set_available(self, available: bool, reason: str) -> None:
         changed = available != self.available

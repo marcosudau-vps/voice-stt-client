@@ -453,6 +453,19 @@ class CoreTests(PageCase):
         self.assertIn("nicht gespeichert", result.message)
         self.assertNotEqual(self.page.lease.view.profile["controls"]["secondary_key"], "Ctrl+F8")
 
+    def test_lease_ended_by_the_core_is_rebuilt_without_old_rights(self):
+        self.verify_admin()
+        self.assertTrue(self.page.admin_granted())
+        leases = len(self.core.leases)
+        # The runtime invalidates leases on a switch started elsewhere.
+        self.core.call(lambda: [lease.invalidate() for lease in self.core.leases])
+        self.page.lease.request("inspect")
+        self.pump(lambda: len(self.core.leases) > leases and self.page.coordinator.idle, timeout=10)
+        self.pump(lambda: self.page.lease.available)
+        self.assertFalse(self.page.admin_granted())
+        self.assertFalse(self.page.lease.view.admin_verified)
+        self.assertIs(self.state("session." + KEY).status, self.Status.CLEAN)
+
     def test_origin_change_revokes_admin(self):
         from dataclasses import replace
         self.verify_admin()

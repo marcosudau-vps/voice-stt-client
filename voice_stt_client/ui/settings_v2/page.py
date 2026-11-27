@@ -137,6 +137,7 @@ class SettingsPage(QWidget):
 
         self.lease.view_changed.connect(self._on_view)
         self.lease.availability_changed.connect(self._lease_availability)
+        self.lease.lease_lost.connect(self._lease_lost)
         self.lease.inspect_timer.timeout.connect(self._refresh_config)
 
         self.panel = SettingsPanel(self.session, registry, self, diagnostics=self.catalog.loaded.diagnostics)
@@ -248,6 +249,13 @@ class SettingsPage(QWidget):
             if not available and adapter.view() is None:
                 keys = [*self.catalog.keys(adapter.name), *adapter.STATUS_REPORT_KEYS]
                 adapter.publish([adapter.make_report(key, available=False, message_text=text) for key in keys])
+
+    def _lease_lost(self, _code: str) -> None:
+        """The core ended the lease (e.g. server switched elsewhere): one fresh lease."""
+        if self._shut_down:
+            return
+        self._refresh_config()
+        self.lease.rebuild()
 
     def _refresh_config(self) -> None:
         if self._shut_down:

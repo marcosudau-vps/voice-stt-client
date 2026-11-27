@@ -18,7 +18,40 @@ from unittest.mock import patch
 from tests.test_settings_integration_support import IN_CHILD, ChildQtCase, accept_decision
 
 
+def proposed_hooks_application():
+    """V2DesktopApplication plus exactly the hooks of integration/hook_proposals.diff."""
+    from copy import deepcopy as copy
+    from PySide6.QtCore import Signal
+    from voice_stt_client.core.controller import CommandResult
+    from voice_stt_client.ui.v2_application import V2DesktopApplication
+
+    class ProposedHooksApplication(V2DesktopApplication):
+        settings_apply_completed = Signal(bool, object, str)
+        diagnostics_history_cleared = Signal(str)
+        hook_calls = []
+
+        def apply_settings_candidate(self, candidate, policies):
+            self.hook_calls.append("apply_settings_candidate")
+            return self._apply_settings(candidate, policies)
+
+        def _complete_settings_apply(self, result):
+            pending = self._pending_config is not None
+            super()._complete_settings_apply(result)
+            if pending:
+                success = isinstance(result, CommandResult) and result.success
+                self.settings_apply_completed.emit(success, copy(self.config) if success else None,
+                                                   str(getattr(result, "status", "unknown_error")))
+
+        def clear_diagnostics_history(self):
+            super().clear_diagnostics_history()
+            self.diagnostics_history_cleared.emit("3 Diagnoseeinträge gelöscht.")
+
+    return ProposedHooksApplication
+
+
 class AppHostCase(ChildQtCase):
+    hooked = False
+
     def setUp(self):
         if not IN_CHILD:
             return
@@ -56,7 +89,8 @@ class AppHostCase(ChildQtCase):
             return self.runtime
 
         self.bridge = V2CoreBridge(config, runtime_factory=factory)
-        self.desktop = V2DesktopApplication(self.qapp, config, FakeGuard(), bridge=self.bridge,
+        application_class = proposed_hooks_application() if self.hooked else V2DesktopApplication
+        self.desktop = application_class(self.qapp, config, FakeGuard(), bridge=self.bridge,
                                             hotkey_backend=FakeHotkeyBackend(), led_feedback=FakeLedFeedback())
         self.assertTrue(self.desktop.start())
         self.pump(lambda: self.desktop._runtime_ready and self.runtime.media._gate, timeout=15)
@@ -148,6 +182,28 @@ class AppHostTests(AppHostCase):
         self.assertTrue(view.schema)
         self.assertIsNotNone(view.settings)
         self.assertEqual(self.session.state("session.activation.followupTimeoutMs").status, self.Status.CLEAN)
+
+
+class ProposedHookTests(AppHostCase):
+    """The port switches to the proposed public hooks as soon as they exist."""
+    hooked = True
+
+    def test_public_apply_hook_and_completion_signal_are_used(self):
+        from voice_stt_client.core.config import AppConfig
+        self.assertTrue(self.host.public_apply)
+        self.assertEqual(self.host.capabilities.missing, ())
+        wanted = not self.desktop.config.overlay.enabled
+        self.session.edit("local.overlay.enabled", wanted)
+        report = self.submit()
+        self.assertIs(report.results["local.overlay.enabled"].status, self.WriteStatus.APPLIED, report.summary())
+        self.assertEqual(self.desktop.hook_calls, ["apply_settings_candidate"])
+        self.assertEqual(AppConfig.load(self.path()).overlay.enabled, wanted)
+
+    def test_diagnostics_result_text_reaches_the_page(self):
+        result = []
+        self.assertTrue(self.host.clear_diagnostics(result.append))
+        self.pump(lambda: result)
+        self.assertEqual(result, ["3 Diagnoseeinträge gelöscht."])
 
 
 if __name__ == "__main__":

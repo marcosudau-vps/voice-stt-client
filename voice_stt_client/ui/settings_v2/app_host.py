@@ -9,10 +9,14 @@ when the page reads it. The missing hooks are documented as integration
 diff proposals (evidence ``integration/hook_proposals.diff``):
 
 * ``apply_settings_candidate(candidate, policies)`` as a public alias of the
-  established ``_apply_settings`` on_apply callback plus a completion signal
-  (today: observed via ``command_completed('apply_runtime_config')``);
-* a result signal for ``clear_diagnostics_history`` (today the text only goes
-  to the legacy local dialog).
+  established ``_apply_settings`` on_apply callback plus the completion signal
+  ``settings_apply_completed(success, config, status)`` (today: observed via
+  ``command_completed('apply_runtime_config')``);
+* the result signal ``diagnostics_history_cleared(str)`` for
+  ``clear_diagnostics_history`` (today the text only goes to the legacy dialog).
+
+The port detects these hooks: once the application provides them they are
+used and the observation fallback is not connected.
 """
 from __future__ import annotations
 
@@ -29,10 +33,8 @@ MIC_SECONDS = 3
 
 
 class V2ApplicationHostPort(QObject):
-    capabilities = HostCapabilities(diagnostics_status=False, missing=(
-        "public apply_settings_candidate + completion signal (observed via command_completed)",
-        "clear_diagnostics_history result signal",
-    ))
+    APPLY_HOOK, APPLY_SIGNAL, DIAGNOSTICS_SIGNAL = (
+        "apply_settings_candidate", "settings_apply_completed", "diagnostics_history_cleared")
 
     def __init__(self, app, parent: QObject | None = None):
         super().__init__(parent)
@@ -42,7 +44,21 @@ class V2ApplicationHostPort(QObject):
         self._command_done: dict[str, list[Callable[[Any], None]]] = {}
         self._history_done: list[Callable] = []
         self._devices_done: list[Callable] = []
+        self._diagnostics_done: list[Callable[[str], None]] = []
         queued = Qt.ConnectionType.QueuedConnection
+        self.public_apply = callable(getattr(app, self.APPLY_HOOK, None)) and hasattr(app, self.APPLY_SIGNAL)
+        self.diagnostics_signal = hasattr(app, self.DIAGNOSTICS_SIGNAL)
+        if self.public_apply:
+            getattr(app, self.APPLY_SIGNAL).connect(self._on_apply_completed, queued)
+        if self.diagnostics_signal:
+            getattr(app, self.DIAGNOSTICS_SIGNAL).connect(self._on_diagnostics_cleared, queued)
+        missing = []
+        if not self.public_apply:
+            missing.append("public apply_settings_candidate + settings_apply_completed "
+                           "(observed via command_completed)")
+        if not self.diagnostics_signal:
+            missing.append("diagnostics_history_cleared result signal")
+        self.capabilities = HostCapabilities(diagnostics_status=self.diagnostics_signal, missing=tuple(missing))
         self.bridge.command_completed.connect(self._on_command_completed, queued)
         self.bridge.history_received.connect(self._on_history, queued)
         self.bridge.audio_devices_received.connect(self._on_devices, queued)
@@ -55,8 +71,12 @@ class V2ApplicationHostPort(QObject):
         if self._apply_done is not None:
             self.app.last_apply_error = "Eine Änderung wird noch angewendet."
             return False
-        # Established on_apply callback of the local settings dialog.
-        if not self.app._apply_settings(candidate, policies):
+        if self.public_apply:
+            started = getattr(self.app, self.APPLY_HOOK)(candidate, policies)
+        else:
+            # Established on_apply callback of the local settings dialog (until the hook exists).
+            started = self.app._apply_settings(candidate, policies)
+        if not started:
             return False
         self._apply_done = done
         return True
@@ -143,6 +163,10 @@ class V2ApplicationHostPort(QObject):
         return bool(self.bridge.clear_history())
 
     def clear_diagnostics(self, done) -> bool:
+        if self.diagnostics_signal:
+            self._diagnostics_done.append(done)
+            self.app.clear_diagnostics_history()
+            return True
         self.app.clear_diagnostics_history()
         done("Löschen der Diagnosehistorie ausgeführt; die Ergebnisanzahl meldet die Anwendung derzeit nur "
              "an den bisherigen Dialog (Hook-Vorschlag).")
@@ -156,8 +180,20 @@ class V2ApplicationHostPort(QObject):
             return None
 
     # -- observed results (queued, after the application's own slots) -----------------------
+    def _on_apply_completed(self, success, config, status) -> None:
+        if self._apply_done is None:
+            return
+        done, self._apply_done = self._apply_done, None
+        done(LocalApplyOutcome(bool(success), str(status), deepcopy(config) if success else None,
+                               "" if success else self.last_apply_error()))
+
+    def _on_diagnostics_cleared(self, text) -> None:
+        callbacks, self._diagnostics_done = self._diagnostics_done, []
+        for done in callbacks:
+            done(str(text))
+
     def _on_command_completed(self, name, result) -> None:
-        if name == "apply_runtime_config" and self._apply_done is not None:
+        if name == "apply_runtime_config" and self._apply_done is not None and not self.public_apply:
             done, self._apply_done = self._apply_done, None
             success = bool(getattr(result, "success", False))
             done(LocalApplyOutcome(success, str(getattr(result, "status", "unknown")),
