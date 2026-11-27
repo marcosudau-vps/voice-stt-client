@@ -33,9 +33,20 @@ class ChildQtCase(unittest.TestCase):
         if not IN_CHILD:
             setattr(self, methodName, self._run_isolated)
 
+    @staticmethod
+    def child_test_name(module: str, qualname: str, method: str) -> str:
+        """Dotted name the child resolves from the repository root.
+
+        ``python -m unittest discover -s tests`` (the CI command) imports the
+        test modules top-level (``test_settings_integration_page``), a run by
+        name imports them as ``tests.test_settings_integration_page``; the
+        child always runs from the repository root, so it needs the package form.
+        """
+        return f"tests.{module.rsplit('.', 1)[-1]}.{qualname}.{method}"
+
     def _run_isolated(self):
         environment = dict(os.environ, **{CHILD_FLAG: "1"}, QT_QPA_PLATFORM="offscreen", PYTHONUTF8="1")
-        name = f"{type(self).__module__}.{type(self).__qualname__}.{self._testMethodName}"
+        name = self.child_test_name(type(self).__module__, type(self).__qualname__, self._testMethodName)
         child = subprocess.run([sys.executable, "-X", "faulthandler", "-m", "unittest", name, "-v"],
                                cwd=ROOT, env=environment, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=self.child_timeout)

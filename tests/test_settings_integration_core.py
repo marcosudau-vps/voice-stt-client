@@ -320,6 +320,36 @@ class FeedbackCandidateTests(unittest.TestCase):
         self.assertEqual(len({row["event_id"] for row in rows}), 38)
 
 
+class ChildRunnerNamingTests(unittest.TestCase):
+    """Qt page cases run in a child by dotted name: valid for CI discovery and runs by name."""
+
+    def test_child_name_is_the_package_form_for_both_import_forms(self):
+        from tests.test_settings_integration_support import ChildQtCase
+        expected = "tests.test_settings_integration_page.CoreTests.test_x"
+        for module in ("test_settings_integration_page", "tests.test_settings_integration_page"):
+            with self.subTest(module=module):
+                self.assertEqual(ChildQtCase.child_test_name(module, "CoreTests", "test_x"), expected)
+
+    def test_ci_discovery_runs_a_child_case_successfully(self):
+        """Exactly the CI form (``discover -s tests``) on one real child case."""
+        import subprocess
+        import sys
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        probe = ("import sys, unittest\n"
+                 "suite = unittest.defaultTestLoader.discover('tests', pattern='test_settings_integration_page.py')\n"
+                 "def flat(s):\n"
+                 "    for t in s:\n"
+                 "        yield from (flat(t) if isinstance(t, unittest.TestSuite) else [t])\n"
+                 "cases = [t for t in flat(suite) if t.id().endswith('test_catalog_has_nine_tabs_every_binding_and_no_error_diagnostics')]\n"
+                 "assert len(cases) == 1 and not cases[0].id().startswith('tests.'), [t.id() for t in cases]\n"
+                 "result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(cases))\n"
+                 "sys.exit(0 if result.wasSuccessful() and result.testsRun == 1 else 1)\n")
+        child = subprocess.run([sys.executable, "-c", probe], cwd=root, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=180)
+        self.assertEqual(child.returncode, 0, child.stdout + child.stderr)
+
+
 class QtFreeBoundaryTests(unittest.TestCase):
     """ARCH §5.2 (``core/**`` never uses the Qt bindings) for the new core package."""
 
