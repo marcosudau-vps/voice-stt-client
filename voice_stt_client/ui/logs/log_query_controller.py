@@ -61,6 +61,7 @@ class LogQueryController(QObject):
         self._executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="RealtimeSTT-LogQuery"
         )
+        self._pending: set[Future] = set()
         self._serial = 0
         self._closed = False
 
@@ -198,10 +199,19 @@ class LogQueryController(QObject):
                 return
 
         try:
-            self._executor.submit(run).add_done_callback(done)
+            self._pending = {future for future in self._pending if not future.done()}
+            future = self._executor.submit(run)
+            self._pending.add(future)
+            future.add_done_callback(done)
         except RuntimeError:
             # Executor already shut down — same situation as ``_closed``.
             return
+
+    def cancel_pending(self) -> None:
+        """Cancel work that has not started; callers invalidate running replies."""
+        for future in self._pending:
+            future.cancel()
+        self._pending.clear()
 
     def shutdown(self, wait: bool = True) -> None:
         """Stop accepting queries and wait for the one that may be running.

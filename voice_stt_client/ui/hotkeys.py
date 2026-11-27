@@ -389,6 +389,13 @@ class V2HotkeyManager(GlobalHotkeyManager):
     def role_ids(self):
         return {role: hotkey_id for hotkey_id, role in self._action_names.items()}
 
+    def registered_key(self, role: ControlSlot) -> str | None:
+        """Report an installed native binding, even when other roles are unbound."""
+        hotkey_id = self.role_ids.get(str(role))
+        if hotkey_id in self._registered_ids:
+            return self._specs[hotkey_id].canonical
+        return None
+
     @property
     def is_registered(self):
         return super().is_registered or not self._specs

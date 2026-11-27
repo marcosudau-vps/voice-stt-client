@@ -1,3 +1,7 @@
+## AP-04C · Etappe 1 · Lokale Übergabe vom 27.11.2026
+
+Qt-Dummy-Start im Integrationscheckout mit `.\venv\Scripts\python.exe -m scripts.manual_test_v2_main_window`. Die Einstellungen-Registerkarte öffnet vorübergehend den bestehenden Dialog mit seinem eigenen Apply- und Lease-Lifecycle. Für Etappe 2 wird das Widget am Slot `MainPage.SETTINGS` ausgetauscht. Architektur, Modellautorität, Build-Identität und Prüfbefehle stehen im separaten Nachweisordner `..\nachweise\AP-04C_01`.
+
 ## AP-IV2-020 ? technische Anwenderabnahme R06 abgeschlossen am 24.11.2026
 
 **GO mit dokumentierten Restrisiken ? durch Auftraggeber best?tigt.** Admin, native Einf?gung und Zielwechsel erfolgreich; verk?rzter repr?sentativer Frozen-Dauerlauf mit 12/12 exakten Serverfinal-Einf?gungen und den dokumentierten Abweichungen akzeptiert. Keine weiteren Anwenderpr?fungen als Freigabeblocker. [Abschlussbericht](ARBEITSDATEIEN/10_AKTUELL/CLIENT_V2/30_AUSFUEHRUNG/AP-IV2-020/RUNS/R06-COMPUTER-USE-ENDABNAHME-2026-11-21/27_ABSCHLUSS_ANWENDERABNAHME_2026-11-24.md), [finale Kriterienmatrix](ARBEITSDATEIEN/10_AKTUELL/CLIENT_V2/30_AUSFUEHRUNG/AP-IV2-020/RUNS/R06-COMPUTER-USE-ENDABNAHME-2026-11-21/28_FINALER_ABNAHMESTATUS_2026-11-24.md). Formale unabh?ngige Review-/?bernahmeschritte bleiben getrennt. Kein neuer ROOT_PASS, Commit oder Merge.

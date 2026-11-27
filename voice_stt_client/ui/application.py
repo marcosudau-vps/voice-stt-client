@@ -140,7 +140,7 @@ class DesktopApplication(QObject):
             on_reinsert_entry=self.bridge.reinsert_entry,
             on_request_history=lambda: self.bridge.request_history(10),
             on_quit=self.application.quit,
-            on_settings=self.show_settings,
+            on_settings=self._show_settings_from_tray,
             on_switch_led_sink=self.switch_led_sink,
             on_toggle_mute=self.set_microphone_muted,
             on_reconnect_device=self.reconnect_device,
@@ -417,6 +417,9 @@ class DesktopApplication(QObject):
 
 
     # -- log view and diagnostics history (OBS-050) ------------------------
+
+    def _show_settings_from_tray(self) -> None:
+        self.show_settings()
 
     def show_logs(self) -> None:
         """Open the non-modal log view (CONTRACTS §9.1).

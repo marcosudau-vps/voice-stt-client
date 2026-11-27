@@ -314,6 +314,9 @@ class LogFilterBar(QWidget):
             self._suspended = False
         self._emit_filter()
 
+    def cancel_pending_change(self) -> None:
+        self._debounce.stop()
+
     def _schedule(self, *unused: object) -> None:
         del unused
         if not self._suspended:

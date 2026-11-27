@@ -45,6 +45,7 @@ class AudioCapture:
         self._config = audio_config
         self._observe = ClientEventEmitter(observability, component="audio")
         self._stream: Optional[sd.InputStream] = None
+        self._device_name: str | None = None
         self._running = False
         self._muted = False
 
@@ -80,6 +81,11 @@ class AudioCapture:
     @property
     def is_running(self) -> bool:
         return self._running
+
+    @property
+    def device_name(self) -> str | None:
+        """Name resolved when this capture stream was opened."""
+        return self._device_name
 
     @property
     def device_active(self) -> bool:
@@ -225,6 +231,7 @@ class AudioCapture:
                     logger.debug("Could not close the half-open stream.", exc_info=True)
             raise
 
+        self._device_name = device_name
         if self._device_sample_rate != preferred_rate:
             logger.info(
                 "Audio capture on '%s' opened at %d Hz after %d Hz was unavailable.",
@@ -258,6 +265,7 @@ class AudioCapture:
             return
 
         self._running = False
+        self._device_name = None
 
         # Signal the processing thread to stop
         try:

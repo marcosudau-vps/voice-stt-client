@@ -2,21 +2,31 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import uuid
 import logging
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QLabel, QSystemTrayIcon
 
 from voice_stt_client.core.controller import CommandResult
 from voice_stt_client.core.event_models import CanonicalEventType
+from voice_stt_client.core.protocol_v2 import PROTOCOL_VERSION
+from voice_stt_client.core.server_metadata import build_identity
 from voice_stt_client.core.settings_service import SettingsError
-from voice_stt_client.core.v2_controls import ControlConfig
+from voice_stt_client.core.v2_controls import ControlConfig, ControlSlot
+from voice_stt_client.core.version import BUILD_IDENTITY, __commit__, __version__
 from voice_stt_client.core.v2_runtime import runtime_profile, v2_endpoint
 from .application import DesktopApplication
 from .feedback import V2FeedbackOutput
 from .hotkeys import V2HotkeyManager, fallback_hotkeys
+from .logs.log_page import LogPage
+from .logs.log_query_controller import LogQueryController
+from .main_window import MainPage, MainWindow
+from .overview_page import OverviewPage
+from .overview_projection import ClientOverviewInputs, project_overview
+from .settings_panel import SettingsPanel
 from .settings_dialog import SettingsDialog
 from .v2_core_bridge import V2CoreBridge
 from .v2_settings_dialog import V2SettingsDialog
@@ -29,12 +39,84 @@ class V2DesktopApplication(DesktopApplication):
         self._settings_port = None
         self._runtime_generation = -1
         self._runtime_ready = False
+        self._overview_view = self._overview_feedback = None
+        self._overview_client = ClientOverviewInputs(identity=build_identity(
+            __version__, __commit__, BUILD_IDENTITY.get('buildTime'), PROTOCOL_VERSION))
         config = deepcopy(config)
         if bridge is None:
             ingress = kwargs.get('observability')
             bridge = V2CoreBridge(config, **({'observability': ingress} if ingress is not None else {}))
         super().__init__(application, config, instance_guard,
             bridge=bridge, **kwargs)
+        self._create_main_window()
+        self._refresh_overview_profile()
+
+    def _create_main_window(self):
+        self.overview_page = OverviewPage()
+        self.settings_panel = SettingsPanel()
+        self.settings_panel.legacy_settings_requested.connect(self.show_settings)
+        manager = self._observability_manager
+        self.log_controller = self.log_page = None
+        if manager is not None:
+            self.log_controller = LogQueryController(manager.query_service, self)
+            self.log_page = LogPage(self.log_controller, health_provider=manager.health_snapshot, embedded=True)
+            logs = self.log_page
+        else:
+            logs = QLabel('Keine Diagnosequelle verfügbar.')
+            logs.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.main_window = MainWindow({MainPage.OVERVIEW: self.overview_page,
+                                      MainPage.SETTINGS: self.settings_panel, MainPage.LOGS: logs})
+        self.main_window.page_activated.connect(self._activate_page)
+        self.main_window.page_deactivated.connect(self._deactivate_page)
+        self.open_action = QAction('Voice STT Client öffnen …', self.tray.menu)
+        self.open_action.triggered.connect(self.show_main_window)
+        self.tray.menu.insertAction(self.tray.logs_action, self.open_action)
+        self.tray.tray.activated.connect(self._tray_activated)
+
+    def show_main_window(self):
+        if not self._shutting_down:
+            self.main_window.open_page()
+
+    def _tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self.show_main_window()
+
+    def _show_settings_from_tray(self):
+        if not self._shutting_down:
+            self.main_window.open_page(MainPage.SETTINGS)
+
+    def show_logs(self):
+        if not self._shutting_down and self.log_page is not None:
+            self.main_window.open_page(MainPage.LOGS)
+
+    def _activate_page(self, page):
+        if page == MainPage.LOGS and self.log_page is not None:
+            self.log_page.start()
+
+    def _deactivate_page(self, page):
+        if page == MainPage.LOGS and self.log_page is not None:
+            self.log_page.stop()
+
+    def _refresh_overview_profile(self):
+        profile = runtime_profile(self.config)
+        self._overview_client = replace(self._overview_client,
+            configured_manual=profile.manual if type(profile.manual) is bool else None,
+            configured_wake=profile.wake_word if type(profile.wake_word) is bool else None)
+        self._update_overview()
+
+    def _update_overview(self):
+        client = replace(self._overview_client, registered_primary=self.hotkeys.registered_key(ControlSlot.PRIMARY))
+        self.overview_page.set_state(project_overview(self._overview_view, client, self._overview_feedback))
+
+    def _overview_decision(self, decision):
+        snapshot, view = decision.snapshot, self._overview_view
+        if (self._shutting_down or snapshot is None or view is None or view.session_id is None
+                or (snapshot.generation, snapshot.session_id) != (view.generation, view.session_id)):
+            return
+        previous = self._overview_feedback
+        if previous is None or snapshot.revision > previous.revision:
+            self._overview_feedback = snapshot
+            self._update_overview()
 
     def _create_hotkey_manager(self, config):
         return V2HotkeyManager(ControlConfig(**runtime_profile(config).controls),
@@ -47,6 +129,7 @@ class V2DesktopApplication(DesktopApplication):
             sound=self.sound_feedback, led=self.led_feedback, parent=self)
         queued = Qt.ConnectionType.QueuedConnection
         self.bridge.feedback_decision_received.connect(self.output.apply, queued)
+        self.bridge.feedback_decision_received.connect(self._overview_decision, queued)
         self.bridge.snapshot_changed.connect(self._runtime_view, queued)
         self.bridge.ui_transaction.connect(self._profile_transaction_step, queued)
         self.bridge.audio_devices_received.connect(self._audio_devices, queued)
@@ -69,6 +152,10 @@ class V2DesktopApplication(DesktopApplication):
         if view.generation < self._runtime_generation or self._shutting_down:
             return
         self._runtime_generation, self._runtime_ready = view.generation, view.ready
+        if self._overview_view is None or self._overview_view.scope != view.scope:
+            self._overview_feedback = None
+        self._overview_view = view
+        self._update_overview()
         if not view.ready:
             message = {'connecting': 'Verbindung wird aufgebaut', 'accepting': 'Session wird angenommen',
                 'configuring': 'Einstellungen werden bestätigt', 'blocked': 'Konfiguration prüfen',
@@ -115,6 +202,7 @@ class V2DesktopApplication(DesktopApplication):
             self.bridge.config = deepcopy(old)
             self.hotkeys.unregister()
             self.hotkeys = self._create_hotkey_manager(old)
+        self._refresh_overview_profile()
         return ok
 
     def _profile_transaction_step(self, operation, payload, reply):
@@ -160,6 +248,8 @@ class V2DesktopApplication(DesktopApplication):
                     raise SettingsError('profile_transaction_changed')
                 self.config = deepcopy(candidate)
                 self._profile_transaction = None
+                if not self._shutting_down:
+                    self._refresh_overview_profile()
                 if self._local_dialog and not self._shutting_down:
                     self._local_dialog.complete_apply(True, self.config, '')
                 reply.set_result(True)
@@ -170,6 +260,8 @@ class V2DesktopApplication(DesktopApplication):
                         self.last_apply_error = 'Die bisherigen Hotkeys konnten nicht wiederhergestellt werden.'
                     self.config = old
                     self._profile_transaction = None
+                    if not self._shutting_down:
+                        self._refresh_overview_profile()
                 reply.set_result(True)
             else:
                 raise SettingsError('invalid_ui_transaction')
@@ -192,11 +284,17 @@ class V2DesktopApplication(DesktopApplication):
             local.logging_clear_requested.connect(self.clear_diagnostics_history)
             self._local_dialog, self._settings_port = local, port
             self.settings_dialog = V2SettingsDialog(port, local_dialog=local)
+            self.settings_dialog.destroyed.connect(self._clear_settings_dialog)
         self.bridge.request_audio_devices()
         self.bridge.request_history(500)
         self.settings_dialog.show()
         self.settings_dialog.raise_()
         self.settings_dialog.activateWindow()
+
+    def _clear_settings_dialog(self):
+        if self._settings_port is not None:
+            self._settings_port.close()
+        self.settings_dialog = self._local_dialog = self._settings_port = None
 
     def _audio_devices(self, devices):
         if self._shutting_down or self._local_dialog is None:
@@ -286,6 +384,9 @@ class V2DesktopApplication(DesktopApplication):
         self._observe.system('client.app.stopping', details={'started': bool(self._started)})
         self._report_lifecycle_stopping()
         self.output.close()
+        self.main_window.hide()
+        if self.log_controller is not None:
+            self.log_controller.shutdown()
         if self._settings_port:
             self._settings_port.close()
         if self.settings_dialog:
@@ -297,9 +398,6 @@ class V2DesktopApplication(DesktopApplication):
         self.hotkeys.unregister()
         self.tray.hide()
         self.overlay.hide()
-        if self.log_window:
-            self.log_window.shutdown()
-            self.log_window.hide()
         if not self.led_feedback.shutdown():
             logging.getLogger('ui').warning('LED worker did not stop within its configured timeout.')
         self._complete_settings_observation(False, 'shutdown')

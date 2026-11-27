@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+from .activation_mirror import MirrorView
 from .config import AppConfig
 from .controller import CommandResult
 from .audio_capture import AudioCapture
@@ -26,6 +27,8 @@ from .observability.ingress import NULL_INGRESS
 from .reinsertion import TranscriptReinsertionService
 from .session_coordinator import DualSessionCoordinator
 from .command_tracker import CommandFailure, TransportLost
+from .server_metadata import (ServerMetadata, SessionScope, build_identity,
+    display_endpoint, parse_model_health)
 from .settings_service import SettingsService, SettingsHTTP, SettingsError
 from .settings_ui_service import ApplyChoice, SettingsUISession, apply_context
 from .text_injector import TextInjectionQueue, CtypesWindowsInjectionBackend
@@ -78,8 +81,20 @@ class RuntimeView:
     reason: str
     ready: bool
     closing: bool
-    mirror: object
+    mirror: MirrorView
     controls: ControlConfig
+    endpoint: str | None = None
+    server_metadata: ServerMetadata | None = None
+    microphone_name: str | None = None
+    microphone_default: bool = True
+    microphone_muted: bool = False
+    recovery_required: bool = False
+
+    @property
+    def scope(self) -> SessionScope | None:
+        if self.session_id is None:
+            return None
+        return SessionScope(self.endpoint, self.generation, self.session_id)
 
 
 class V2Runtime:
@@ -126,6 +141,8 @@ class V2Runtime:
             **({'connector': connector} if connector else {}))
         self.mirror = V2MirrorConnection(self.session)
         self.settings = SettingsService(self.session, profile, http=http)
+        self.settings.on_report = self._settings_report
+        self._model_scope = self._model_health = self._model_task = None
         self.audio = audio or AudioCapture(config.audio, observability=observability)
         self.logs = DualSessionCoordinator(replace(config.server, url=tc.url),
             config.event_stream, observability=observability)
@@ -153,6 +170,7 @@ class V2Runtime:
         self.logs.on_context_change = self._log_context
         self.logs.on_event = self._log_event
         self.session.on_status = self._chain(self.session.on_status, self._status)
+        self.session.on_lost = self._chain(self.session.on_lost, self._metadata_lost)
         observability.register_aggregate_source('client.audio.stream_stats',
             self._audio_stats, component='audio')
 
@@ -176,9 +194,58 @@ class V2Runtime:
 
     def get_snapshot(self):
         b = self.session.binding
+        endpoint = display_endpoint(self.session.config.url)
+        mirror = self.mirror.mirror.view
+        metadata = None
+        if b is not None:
+            scope = SessionScope(endpoint, b.generation, b.session_id)
+            hello = b.accepted.payload
+            catalog = self.settings.current_catalog(b)
+            names = ()
+            if catalog is not None and catalog.revision == mirror.capabilities.get('catalogRevision'):
+                names = tuple((word_id, catalog.entries[word_id]['displayName'])
+                              for word_id in mirror.effective_settings.get('wakeWord.selection', ())
+                              if word_id in catalog.entries)
+            identity = build_identity(hello.get('serverVersion'), hello.get('serverCommit'),
+                                      protocol=hello.get('protocolVersion'))
+            metadata = ServerMetadata(scope, identity, names,
+                                      self._model_health if scope == self._model_scope else None)
+        microphone_name = (getattr(self.audio, 'device_name', None)
+                           if self.media.audio_available else None)
         return RuntimeView(self.session.generation, b.session_id if b else None,
             self.session.status.state.value, self.session.status.reason,
-            self.is_ready, self._closing, self.mirror.mirror.view, self.controls.config)
+            self.is_ready, self._closing, mirror, self.controls.config, endpoint, metadata,
+            microphone_name, self.config.audio.device is None, self.media.hardware_muted,
+            self._restore_pending is not None)
+
+    def _settings_report(self, _report):
+        self._publish()
+
+    def _metadata_lost(self, _binding):
+        if self._model_task is not None:
+            self._model_task.cancel()
+        self._model_scope = self._model_health = None
+
+    def _read_session_metadata(self):
+        binding = self.session.binding
+        endpoint = self.session.config.url
+        scope = SessionScope(display_endpoint(endpoint), binding.generation, binding.session_id)
+        if scope == self._model_scope:
+            return
+        self._model_scope, self._model_health = scope, None
+        http = self.settings.http
+
+        async def load():
+            try:
+                response = await asyncio.wait_for(http.request('GET', '/health'), 5)
+            except (SettingsError, OSError, TimeoutError):
+                return
+            if (response.status == 200 and not self._closing and self.session.binding is binding
+                    and self.session.config.url == endpoint and self.settings.http is http):
+                self._model_health = parse_model_health(response.body)
+                self._publish()
+
+        self._model_task = asyncio.create_task(load(), name='v2-session-model-health')
 
     def _publish(self):
         if self.on_snapshot_change:
@@ -191,6 +258,8 @@ class V2Runtime:
             self._auto_start_task = asyncio.create_task(self.primary_dictation_action())
 
     def _status(self, status):
+        if status.state == V2TransportState.READY and self.session.binding is not None:
+            self._read_session_metadata()
         self._publish()
         if self.feedback._v2_view is not None:
             self._decision(self.feedback.update_v2_issues(tuple(sorted(self._issues))))
@@ -856,6 +925,9 @@ class V2Runtime:
     async def _cleanup(self):
         self.feedback_port.close()
         self.results.close()
+        if self._model_task is not None:
+            self._model_task.cancel()
+            await asyncio.gather(self._model_task, return_exceptions=True)
         # Disk commits and Qt registration rollback are indivisible. The bridge
         # pumps Qt replies until these transactions finish before unregistering.
         if self._transactions:

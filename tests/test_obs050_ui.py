@@ -1200,20 +1200,26 @@ class TestDesktopWiring(QtTestCase):
         desktop.show_logs()  # must not raise
         self.assertIsNone(desktop.log_window)
 
-    def test_with_a_manager_the_tray_opens_the_log_window(self):
+    def test_with_a_manager_the_tray_opens_the_embedded_log_page(self):
+        from voice_stt_client.ui.main_window import MainPage
+
         desktop = self.make_desktop(manager=FakeManager())
         self.assertTrue(desktop.tray.logs_action.isEnabled())
         desktop.tray.logs_action.trigger()
         self.pump(0.2)
-        self.assertIsNotNone(desktop.log_window)
-        self.assertTrue(desktop.log_window.isVisible())
+        self.assertIsNone(desktop.log_window)
+        self.assertTrue(desktop.main_window.isVisible())
+        self.assertEqual(desktop.main_window.current_page, MainPage.LOGS)
+        self.assertTrue(desktop.log_page.isVisible())
 
-    def test_the_window_is_created_once_and_reused(self):
+    def test_the_window_and_log_page_are_reused(self):
         desktop = self.make_desktop(manager=FakeManager())
         desktop.show_logs()
-        first = desktop.log_window
+        first_window, first_page = desktop.main_window, desktop.log_page
         desktop.show_logs()
-        self.assertIs(desktop.log_window, first)
+        self.assertIs(desktop.main_window, first_window)
+        self.assertIs(desktop.log_page, first_page)
+        self.assertIsNone(desktop.log_window)
 
     def test_clear_goes_through_the_manager_not_the_query_layer(self):
         """FD-S4 / §5.8 / O-14: the deletion happens at the store."""
@@ -1237,13 +1243,13 @@ class TestDesktopWiring(QtTestCase):
         desktop.clear_diagnostics_history()
         self.assertIn("Keine Diagnosequelle", desktop._local_dialog.logging_status.text())
 
-    def test_shutdown_releases_the_log_window(self):
+    def test_shutdown_releases_the_embedded_log_query_worker(self):
         desktop = self.make_desktop(manager=FakeManager())
         desktop.show_logs()
-        window = desktop.log_window
         desktop.shutdown()
-        self.assertFalse(window.isVisible())
-        self.assertEqual(window.controller.request_page("local", QueryFilter()), 0)
+        self.assertFalse(desktop.main_window.isVisible())
+        self.assertFalse(desktop.log_page.isVisible())
+        self.assertEqual(desktop.log_controller.request_page("local", QueryFilter()), 0)
 
     def test_desktop_application_never_stops_the_manager(self):
         """ARCH §6.2(b)/FD-R4: the manager's lifetime stays in app.py."""

@@ -1,3 +1,7 @@
+## AP-04C · Etappe 1 · Lokaler Prüfkandidat vom 27.11.2026
+
+AP-04A/R01 und AP-04B sind auf `work/v2-final-integration` zusammengeführt. Das V2-Hauptfenster bündelt Übersicht, Einstellungen und Logs. Projektion, öffentlicher Modellstatus und sichtbarkeitsgebundener Log-Lifecycle sind separat prüfbar. Das native Dummy-Programm und der vollständige kandidatengebundene Teststand sind im separaten Nachweisordner `..\nachweise\AP-04C_01` beschrieben.
+
 ## AP-IV2-020 ? technische Anwenderabnahme R06 abgeschlossen am 24.11.2026
 
 **GO mit dokumentierten Restrisiken ? durch Auftraggeber best?tigt.** Admin, native Einf?gung und Zielwechsel erfolgreich; verk?rzter repr?sentativer Frozen-Dauerlauf mit 12/12 exakten Serverfinal-Einf?gungen und den dokumentierten Abweichungen akzeptiert. Keine weiteren Anwenderpr?fungen als Freigabeblocker. [Abschlussbericht](ARBEITSDATEIEN/10_AKTUELL/CLIENT_V2/30_AUSFUEHRUNG/AP-IV2-020/RUNS/R06-COMPUTER-USE-ENDABNAHME-2026-11-21/27_ABSCHLUSS_ANWENDERABNAHME_2026-11-24.md), [finale Kriterienmatrix](ARBEITSDATEIEN/10_AKTUELL/CLIENT_V2/30_AUSFUEHRUNG/AP-IV2-020/RUNS/R06-COMPUTER-USE-ENDABNAHME-2026-11-21/28_FINALER_ABNAHMESTATUS_2026-11-24.md). Formale unabh?ngige Review-/?bernahmeschritte bleiben getrennt. Kein neuer ROOT_PASS, Commit oder Merge.

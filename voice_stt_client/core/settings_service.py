@@ -354,6 +354,7 @@ class SettingsService:
         self.server_requested, self.server_effective = {}, {}
         self.catalog = None
         self.catalog_stale = True
+        self._catalog_scope = None
         self._catalog_target_revision = 0
         self._snapshot = None
         self._snapshot_serial = 0
@@ -437,12 +438,21 @@ class SettingsService:
                 schema, server, catalog, target_revision=self._catalog_target_revision)
             self.schema, self.server_revision = definitions, revision
             self.server_requested, self.server_effective = requested, effective
-            # Retain the immutable cache object for an unchanged revision.
-            if self.catalog is None or self.catalog.revision != parsed_catalog.revision:
+            # Revisions can repeat on reconnect, including after a server restart.
+            scope = (self.session.config.url, generation, schema.get('serverCommit'))
+            if self._catalog_scope != scope or self.catalog.revision != parsed_catalog.revision:
                 self.catalog = parsed_catalog
+            self._catalog_scope = scope
             self.catalog_stale = False
             self.last_metadata_error = None
             self._publish()
+
+    def current_catalog(self, binding):
+        """Read the shared immutable catalog for the admitted server build."""
+        scope = (self.session.config.url, binding.generation, binding.accepted.payload.get('serverCommit'))
+        if binding is self.session.binding and not self.catalog_stale and self._catalog_scope == scope:
+            return self.catalog
+        return None
 
     @staticmethod
     def _parse_server(body):
@@ -733,6 +743,7 @@ class SettingsService:
             self.schema, self.server_revision = {}, None
             self.server_requested, self.server_effective = {}, {}
             self.catalog, self.catalog_stale = None, True
+            self._catalog_scope = None
             self._catalog_target_revision = 0
             self._snapshot = None
             self._refresh_requested = False

@@ -21,7 +21,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QPushButton,
+    QScrollArea,
     QSplitter,
+    QTabWidget,
     QStyle,
     QTableView,
     QToolBar,
@@ -63,6 +65,12 @@ VISIBLE_COLUMNS_KEY = "log_view/visible_columns"
 SORT_FIELD_KEY = "log_view/sort_field"
 SORT_DESC_KEY = "log_view/sort_descending"
 SPLITTER_STATE_KEY = "log_view/lower_splitter_state"
+EMBEDDED_SPLITTER_KEY = "log_view/v2_lower_splitter_state"
+EMBEDDED_VERTICAL_KEY = "log_view/v2_vertical_splitter_state"
+EMBEDDED_COLUMN_WIDTHS = {
+    "received_at": 152, "producer_kind": 72, "channel": 84, "level": 74,
+    "type": 210, "component": 143, "message": 260,
+}
 
 
 class LogPage(QWidget):
@@ -78,6 +86,7 @@ class LogPage(QWidget):
         parent: Optional[QWidget] = None,
         page_size: int = DEFAULT_PAGE_SIZE,
         settings: Optional[QSettings] = None,
+        embedded: bool = False,
     ) -> None:
         super().__init__(parent)
         self._controller = controller
@@ -97,6 +106,8 @@ class LogPage(QWidget):
         self._loading = False
         self._last_page_status: Optional[Any] = None
         self._restoring_state = True
+        self._embedded = embedded
+        self._querying = not embedded  # Standalone V1 pages retain direct querying.
 
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
@@ -118,41 +129,26 @@ class LogPage(QWidget):
         header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         header.setSortIndicatorShown(True)
         self.table.setSortingEnabled(True)
-        root.addWidget(self.table, 1)
+        if not embedded:
+            root.addWidget(self.table, 1)
 
         self.toolbar = QToolBar("Diagnoseansicht", self)
         self.toolbar.setMovable(False)
         self.toolbar.setFloatable(False)
         self.toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        root.addWidget(self.toolbar)
+        if not embedded:
+            root.addWidget(self.toolbar)
         self._build_toolbar()
 
         self.filter_bar = LogFilterBar(self)
         # The coordinator itself has no visible surface. Its two groups are
         # separate splitter panes and therefore independently resizable.
         self.filter_bar.hide()
-        self.filter_bar.filter_group.setMinimumWidth(330)
-        self.filter_bar.filter_group.setMaximumWidth(460)
-        self.filter_bar.context_group.setMinimumWidth(230)
-        self.filter_bar.context_group.setMaximumWidth(330)
-        self.lower_splitter = QSplitter(Qt.Orientation.Horizontal, self)
-        self.lower_splitter.addWidget(self.filter_bar.filter_group)
-        self.lower_splitter.addWidget(self.filter_bar.context_group)
         self.actions_group = self._build_actions_group()
-        self.actions_group.setMinimumWidth(185)
-        self.actions_group.setMaximumWidth(240)
-        self.lower_splitter.addWidget(self.actions_group)
-        self.detail = LogDetailView(self.lower_splitter)
-        self.detail.setMinimumWidth(220)
-        self.lower_splitter.addWidget(self.detail)
-        self.lower_splitter.setChildrenCollapsible(False)
-        self.lower_splitter.setStretchFactor(0, 0)
-        self.lower_splitter.setStretchFactor(1, 0)
-        self.lower_splitter.setStretchFactor(2, 0)
-        self.lower_splitter.setStretchFactor(3, 1)
-        self.lower_splitter.setSizes([370, 250, 190, 620])
-        self.lower_splitter.setMinimumHeight(235)
-        root.addWidget(self.lower_splitter)
+        if embedded:
+            self._build_embedded_layout(root)
+        else:
+            self._build_standalone_layout(root)
 
         self.status_label = QLabel("")
         self.status_label.setWordWrap(True)
@@ -168,7 +164,61 @@ class LogPage(QWidget):
         self._restore_view_state()
         self._restoring_state = False
         self._connect_signals()
-        self.refresh_providers()
+        if not embedded:
+            self.refresh_providers()
+
+    def _build_embedded_layout(self, root: QVBoxLayout) -> None:
+        root.addWidget(self.toolbar)
+        self.lower_splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        controls = QTabWidget(self.lower_splitter)
+        for label, group in (("Filter", self.filter_bar.filter_group),
+                             ("Kontext", self.filter_bar.context_group),
+                             ("Aktionen", self.actions_group)):
+            group.setTitle("")
+            scroll = QScrollArea(controls)
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(group)
+            controls.addTab(scroll, label)
+        self.detail = LogDetailView(self.lower_splitter)
+        controls.setMinimumWidth(260)
+        self.detail.setMinimumWidth(240)
+        self.lower_splitter.addWidget(controls)
+        self.lower_splitter.addWidget(self.detail)
+        self.lower_splitter.setChildrenCollapsible(False)
+        self.lower_splitter.setStretchFactor(1, 1)
+        self.lower_splitter.setSizes([370, 600])
+        self.lower_splitter.setMinimumHeight(225)
+
+        self.vertical_splitter = QSplitter(Qt.Orientation.Vertical, self)
+        self.table.setMinimumHeight(105)
+        self.vertical_splitter.addWidget(self.table)
+        self.vertical_splitter.addWidget(self.lower_splitter)
+        self.vertical_splitter.setChildrenCollapsible(False)
+        self.vertical_splitter.setSizes([335, 300])
+        root.addWidget(self.vertical_splitter, 1)
+
+    def _build_standalone_layout(self, root: QVBoxLayout) -> None:
+        self.filter_bar.filter_group.setMinimumWidth(330)
+        self.filter_bar.filter_group.setMaximumWidth(460)
+        self.filter_bar.context_group.setMinimumWidth(230)
+        self.filter_bar.context_group.setMaximumWidth(330)
+        self.lower_splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.lower_splitter.addWidget(self.filter_bar.filter_group)
+        self.lower_splitter.addWidget(self.filter_bar.context_group)
+        self.actions_group.setMinimumWidth(185)
+        self.actions_group.setMaximumWidth(240)
+        self.lower_splitter.addWidget(self.actions_group)
+        self.detail = LogDetailView(self.lower_splitter)
+        self.detail.setMinimumWidth(220)
+        self.lower_splitter.addWidget(self.detail)
+        self.lower_splitter.setChildrenCollapsible(False)
+        self.lower_splitter.setStretchFactor(0, 0)
+        self.lower_splitter.setStretchFactor(1, 0)
+        self.lower_splitter.setStretchFactor(2, 0)
+        self.lower_splitter.setStretchFactor(3, 1)
+        self.lower_splitter.setSizes([370, 250, 190, 620])
+        self.lower_splitter.setMinimumHeight(235)
+        root.addWidget(self.lower_splitter)
 
     def _build_toolbar(self) -> None:
         self.provider_container = QWidget(self.toolbar)
@@ -273,6 +323,12 @@ class LogPage(QWidget):
         return self._provider_id
 
     def start(self) -> None:
+        if self._embedded:
+            if self._querying:
+                return
+            self._querying = True
+            self._filter = self.filter_bar.current_filter()
+            self.refresh_providers()
         self._health_timer.start()
         self.refresh_status()
         self.reload()
@@ -280,6 +336,14 @@ class LogPage(QWidget):
     def stop(self) -> None:
         self._live_timer.stop()
         self._health_timer.stop()
+        if self._embedded and self._querying:
+            self._querying = False
+            self.filter_bar.cancel_pending_change()
+            self._active_request = self._facets_request = self._raw_request = self._json_request = 0
+            self._active_kind = None
+            self._loading = False
+            self._controller.cancel_pending()
+            self.save_view_state()
 
     def refresh_providers(self) -> None:
         statuses = self._controller.provider_statuses()
@@ -317,6 +381,8 @@ class LogPage(QWidget):
             self.mode_box.setCurrentIndex(index)
 
     def reload(self) -> None:
+        if not self._querying:
+            return
         self._live_timer.stop()
         self.model.clear()
         self.detail.clear()
@@ -344,12 +410,12 @@ class LogPage(QWidget):
         self._facets_request = request_id if accepted else 0
 
     def load_more(self) -> None:
-        if self._mode not in (MODE_HISTORY, MODE_MIXED) or self._loading or not self._next_cursor:
+        if not self._querying or self._mode not in (MODE_HISTORY, MODE_MIXED) or self._loading or not self._next_cursor:
             return
         self._issue(REQUEST_HISTORY_MORE, tail_query=False, cursor=self._next_cursor, limit=self._page_size)
 
     def _tail(self) -> None:
-        if self._mode not in (MODE_LIVE, MODE_MIXED) or self._loading or not self._provider_id:
+        if not self._querying or self._mode not in (MODE_LIVE, MODE_MIXED) or self._loading or not self._provider_id:
             return
         self._issue(REQUEST_LIVE_TAIL, tail_query=True, cursor=self._live_cursor, limit=LIVE_PAGE_SIZE)
 
@@ -371,7 +437,7 @@ class LogPage(QWidget):
         )
 
     def _on_page_ready(self, request_id: int, page: object) -> None:
-        if request_id != self._active_request or self._active_kind is None:
+        if not self._querying or request_id != self._active_request or self._active_kind is None:
             return
         kind = self._active_kind
         self._active_kind = None
@@ -406,11 +472,13 @@ class LogPage(QWidget):
         self.refresh_status()
 
     def _on_facets_ready(self, request_id: int, facets: object) -> None:
-        if request_id == self._facets_request and isinstance(facets, QueryFacets):
+        if self._querying and request_id == self._facets_request and isinstance(facets, QueryFacets):
             self.filter_bar.apply_facets(facets)
 
     def _on_current_changed(self, current, previous) -> None:
         del previous
+        if not self._querying:
+            return
         record = self.model.record_at(current.row()) if current.isValid() else None
         self._raw_request = self._controller.next_request_id()
         if record is None:
@@ -423,7 +491,7 @@ class LogPage(QWidget):
         )
 
     def _on_raw_ready(self, request_id: int, record_id: str, raw: object) -> None:
-        if request_id != self._raw_request:
+        if not self._querying or request_id != self._raw_request:
             return
         self.detail.set_raw(record_id, raw if isinstance(raw, dict) or raw is None else dict(raw))
 
@@ -449,6 +517,8 @@ class LogPage(QWidget):
         QApplication.clipboard().setText("\n".join(lines))
 
     def copy_selected_json(self) -> None:
+        if not self._querying:
+            return
         records = self._selected_records()
         if not records:
             return
@@ -457,7 +527,7 @@ class LogPage(QWidget):
         self._json_request = request_id if accepted else 0
 
     def _on_json_ready(self, request_id: int, records: object) -> None:
-        if request_id != self._json_request:
+        if not self._querying or request_id != self._json_request:
             return
         data = list(records or ())
         payload: object = data[0] if len(data) == 1 else data
@@ -613,14 +683,21 @@ class LogPage(QWidget):
             self.table.setColumnHidden(index, spec.field not in visible_set)
         if not restored:
             for index, spec in enumerate(COLUMN_SPECS):
-                self.table.setColumnWidth(index, 150 if spec.field not in ("message", "type") else 260)
+                default = 260 if spec.field in ("message", "type") else 150
+                width = EMBEDDED_COLUMN_WIDTHS.get(spec.field, default) if self._embedded else default
+                self.table.setColumnWidth(index, width)
 
         sort_column = COLUMN_INDEX[field]
         self.table.horizontalHeader().setSortIndicator(sort_column, order)
-        splitter_state = self._settings.value(SPLITTER_STATE_KEY)
-        if splitter_state:
+        self._restore_splitter(self.lower_splitter, EMBEDDED_SPLITTER_KEY if self._embedded else SPLITTER_STATE_KEY)
+        if self._embedded:
+            self._restore_splitter(self.vertical_splitter, EMBEDDED_VERTICAL_KEY)
+
+    def _restore_splitter(self, splitter: QSplitter, key: str) -> None:
+        state = self._settings.value(key)
+        if state:
             try:
-                self.lower_splitter.restoreState(splitter_state)
+                splitter.restoreState(state)
             except Exception:  # noqa: BLE001
                 pass
 
@@ -637,7 +714,10 @@ class LogPage(QWidget):
             self._settings.setValue(
                 SORT_DESC_KEY, self.model.sort_order == Qt.SortOrder.DescendingOrder
             )
-            self._settings.setValue(SPLITTER_STATE_KEY, self.lower_splitter.saveState())
+            key = EMBEDDED_SPLITTER_KEY if self._embedded else SPLITTER_STATE_KEY
+            self._settings.setValue(key, self.lower_splitter.saveState())
+            if self._embedded:
+                self._settings.setValue(EMBEDDED_VERTICAL_KEY, self.vertical_splitter.saveState())
         except Exception:  # noqa: BLE001 - a broken settings store never breaks the viewer
             pass
 
