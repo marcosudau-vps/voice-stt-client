@@ -102,7 +102,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
-        with: {name: voice-stt-client-v${{ needs.preflight.outputs.version }}-release-bundle, path: release}
+        with: {name: 'voice-stt-client-v${{ needs.preflight.outputs.version }}-release-bundle', path: release}
       - id: stage
         name: Classify PyPI files and stage only absent ones
         run: python scripts/client_release_guard.py stage --dir release --stage-dir staged
@@ -149,7 +149,7 @@ jobs:
       - uses: actions/checkout@v7
         with: {ref: '${{ needs.preflight.outputs.source_commit }}', fetch-depth: 0}
       - uses: actions/download-artifact@v8
-        with: {name: voice-stt-client-v${{ needs.preflight.outputs.version }}-release-bundle, path: release}
+        with: {name: 'voice-stt-client-v${{ needs.preflight.outputs.version }}-release-bundle', path: release}
       - name: Create/resume and verify GitHub release assets
         env:
           GH_TOKEN: ${{ github.token }}

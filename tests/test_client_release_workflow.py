@@ -3,11 +3,31 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
+import yaml
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class ClientReleaseWorkflowTests(unittest.TestCase):
+    def test_workflow_yaml_and_dsw_build_and_publication_gates(self):
+        def parse(name):
+            path = ROOT / ".github/workflows" / name
+            return yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+
+        ci = parse("ci.yml")
+        steps = ci["jobs"]["test-and-build"]["steps"]
+        install = next(step for step in steps if step.get("name") == "Install dependencies")
+        self.assertLess(install["run"].index("install_dsw_wheel.py"), install["run"].index("requirements-dev.txt"))
+        self.assertIn("VOICE_STT_DSW_WHEEL_URL", install["env"])
+
+        release = parse("release.yml")
+        preflight = release["jobs"]["preflight"]["steps"]
+        public_check = next(i for i, step in enumerate(preflight) if "--public-check" in step.get("run", ""))
+        prepare_bundle = next(i for i, step in enumerate(preflight) if "candidate --dir candidate" in step.get("run", ""))
+        self.assertLess(public_check, prepare_bundle)
+        self.assertIn("--expected-commit", preflight[prepare_bundle]["run"])
+
     def test_tag_last_and_no_tag_push_trigger(self):
         text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("workflow_dispatch:", text)
