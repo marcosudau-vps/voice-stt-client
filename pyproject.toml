@@ -44,6 +44,7 @@ voice_stt_client = [
   "build_identity.json",
   "assets/feedback_sounds/debug/*.wav",
   "assets/feedback_sounds/debug/*.md",
+  "assets/icons/VoiceSTT.ico",
 ]
 
 [tool.setuptools.dynamic]

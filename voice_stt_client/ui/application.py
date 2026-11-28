@@ -44,7 +44,8 @@ from voice_stt_client.ui.single_instance import (
     SingleInstanceGuard,
 )
 from voice_stt_client.ui.settings_dialog import SettingsDialog
-from voice_stt_client.ui.tray import TrayController, create_status_icon
+from voice_stt_client.ui.tray import TrayController
+from voice_stt_client.ui.app_identity import application_icon, configure_qt_settings_storage
 
 logger = logging.getLogger("ui.application")
 
@@ -614,8 +615,11 @@ def run_gui(
             raise RuntimeError("Existing Qt application is not a QApplication")
         application.setApplicationName("RealtimeSTT Client")
         application.setOrganizationName("MarcoSudau")
+        configure_qt_settings_storage()
         application.setQuitOnLastWindowClosed(False)
-        application.setWindowIcon(create_status_icon(IndicatorColor.GREEN))
+        # Static application icon for windows/taskbar; the tray keeps its own
+        # dynamic status circle (TrayController sets that icon separately).
+        application.setWindowIcon(application_icon())
 
         if not QSystemTrayIcon.isSystemTrayAvailable():
             logger.error("No system tray is available.")

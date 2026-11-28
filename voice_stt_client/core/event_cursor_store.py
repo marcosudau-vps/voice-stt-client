@@ -13,14 +13,13 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit, urlunsplit
 
+from voice_stt_client.core import data_paths
+from voice_stt_client.core.data_paths import LAYOUT as DATA_LAYOUT
+
 
 logger = logging.getLogger(__name__)
 CURSOR_SCHEMA_VERSION = 1
-DEFAULT_CURSOR_PATH = (
-    Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
-    / "RealtimeSTT Client"
-    / "event_cursor.json"
-)
+DEFAULT_CURSOR_PATH = DATA_LAYOUT.cursor_path
 
 
 def normalize_endpoint(endpoint: str) -> str:
@@ -49,9 +48,9 @@ class CursorRecord:
 class EventCursorStore:
     def __init__(self, path: Optional[Path] = None):
         if path is None:
-            configured_home = os.environ.get("VOICESTT_CLIENT_HOME")
-            path = (Path(configured_home).expanduser() / "data" / DEFAULT_CURSOR_PATH.name
-                    if configured_home else DEFAULT_CURSOR_PATH)
+            # Resolved now, so a VOICESTT_CLIENT_HOME set after import still wins
+            # (installed/source); portable always uses Data/data/.
+            path = data_paths.runtime_layout().cursor_path
         self.path = Path(path)
         self._lock = threading.RLock()
 

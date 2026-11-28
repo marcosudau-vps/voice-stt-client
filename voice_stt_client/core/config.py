@@ -23,6 +23,7 @@ import yaml
 
 from voice_stt_client.core.feedback_mapping import FeedbackMappingConfig, default_feedback_mappings
 from voice_stt_client.core.v2_overlay_config import V2OverlayConfig
+from voice_stt_client.core.data_paths import LAYOUT as DATA_LAYOUT
 
 logger = logging.getLogger(__name__)
 
@@ -31,20 +32,14 @@ APP_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = APP_DIR / "config.yaml"
 LED_SINKS = ("respeaker", "simulator", "null")
 """Where LEFX puts its frames. 'simulator' needs the optional package installed."""
-DEFAULT_USER_DATA_DIR = Path(
-    os.environ.get("VOICESTT_CLIENT_HOME", Path.home() / ".voice-stt" / "client")
-).expanduser()
+# One neutral resolution for source/installed/portable (core/data_paths.py).
+DEFAULT_USER_DATA_DIR = DATA_LAYOUT.home
 # Compatibility name for integrations that already import this constant.
 DEFAULT_LOCAL_APP_DIR = DEFAULT_USER_DATA_DIR
 DEFAULT_LOG_DIR = DEFAULT_USER_DATA_DIR / "logs"
-DEFAULT_USER_CONFIG_PATH = Path(
-    os.environ.get("VOICESTT_CLIENT_CONFIG", DEFAULT_USER_DATA_DIR / "config.yaml")
-).expanduser()
-LEGACY_USER_CONFIG_PATH = (
-    Path(os.environ.get("LOCALAPPDATA", APP_DIR))
-    / "RealtimeSTT Client"
-    / "config.yaml"
-)
+DEFAULT_USER_CONFIG_PATH = DATA_LAYOUT.config_path
+# ``None`` in portable mode: a portable client never reads %LOCALAPPDATA%.
+LEGACY_USER_CONFIG_PATH = DATA_LAYOUT.legacy_config_path
 
 _HOTKEY_MODIFIER_ALIASES = {
     "ctrl": "Ctrl",
@@ -984,9 +979,9 @@ class AppConfig:
             override_path = Path(path)
         elif user_path is not None:
             override_path = Path(user_path)
-        elif os.environ.get("VOICESTT_CLIENT_CONFIG"):
+        elif not DATA_LAYOUT.portable and os.environ.get("VOICESTT_CLIENT_CONFIG"):
             override_path = DEFAULT_USER_CONFIG_PATH
-        elif DEFAULT_USER_CONFIG_PATH.exists():
+        elif DEFAULT_USER_CONFIG_PATH.exists() or LEGACY_USER_CONFIG_PATH is None:
             override_path = DEFAULT_USER_CONFIG_PATH
         else:
             override_path = LEGACY_USER_CONFIG_PATH
@@ -994,7 +989,8 @@ class AppConfig:
         override_raw = cls._read_mapping(
             override_path,
             required=path is not None or (
-                user_path is None and bool(os.environ.get("VOICESTT_CLIENT_CONFIG"))
+                user_path is None and not DATA_LAYOUT.portable
+                and bool(os.environ.get("VOICESTT_CLIENT_CONFIG"))
             ),
         )
         unknown = cls._unknown_paths(cls(), override_raw)

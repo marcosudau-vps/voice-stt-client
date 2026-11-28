@@ -349,7 +349,17 @@ def run_probe(output: Path | None = None, server_url: str | None = None):
             resource_hashes[name] = hashlib.sha256(content).hexdigest()
         hello = p.build_hello(clientVersion=__version__, clientCommit=__commit__, clientRunId=p.new_id(),
             manual=True, wakeWord=False, wakeWordIds=[], suppressManual=True, suppressWakeWord=True)
+        from voice_stt_client.core.data_paths import LAYOUT
+        from voice_stt_client.ui.app_identity import application_icon, application_icon_path
+        icon = application_icon()
+        # Reports, never creates: the probe must not touch a user data location.
+        distribution = dict(variant=LAYOUT.variant, dataHome=str(LAYOUT.home),
+            dataHomeExists=LAYOUT.home.exists(), executable=str(Path(sys.executable).resolve()),
+            credentialPrefix=LAYOUT.credential_prefix,
+            iconSha256=hashlib.sha256(application_icon_path().read_bytes()).hexdigest(),
+            iconSizes=sorted(size.width() for size in icon.availableSizes()))
         result = dict(result='PASS', version=__version__, buildIdentity=BUILD_IDENTITY,
+            distribution=distribution,
             packageRoot=str(Path(__file__).resolve().parent), cwd=str(Path.cwd()),
             frozen=bool(getattr(sys, 'frozen', False)), configUrl=config.server.url,
             sounds=sounds, resources=resource_hashes, hello=hello.to_mapping(),

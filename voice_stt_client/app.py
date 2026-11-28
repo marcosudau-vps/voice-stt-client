@@ -21,6 +21,16 @@ from voice_stt_client.core.logging_setup import setup_logging
 from voice_stt_client.core.version import __version__
 
 logger = logging.getLogger("app")
+EXIT_DATA_PATH_ERROR = 8  # after application.EXIT_CONFIGURATION_INVALID (7)
+
+
+def report_startup_error(text: str) -> None:
+    """Visible without a console: stderr when present, else a Windows message box."""
+    if sys.stderr is not None:
+        print(text, file=sys.stderr)
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, text, "Voice STT Client", 0x10)
 
 
 
@@ -122,6 +132,15 @@ def main(argv: Optional[list[str]] = None) -> int:
             if sys.stderr is not None:
                 print('GUI packaging probe failed: '+str(exc), file=sys.stderr)
             return 1
+
+    # Portable creates and proves its Data folder before anything is read or
+    # written; an unusable location stops here instead of falling back.
+    from voice_stt_client.core.data_paths import LAYOUT, DataPathError, ensure_data_home
+    try:
+        ensure_data_home(LAYOUT)
+    except DataPathError as exc:
+        report_startup_error(str(exc))
+        return EXIT_DATA_PATH_ERROR
 
     config = AppConfig.load(args.config)
 

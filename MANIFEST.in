@@ -1,5 +1,6 @@
 include VERSION requirements.txt pyproject.toml setup.py README.md
 recursive-include voice_stt_client *.py *.yaml *.json *.wav *.md
+include voice_stt_client/assets/icons/VoiceSTT.ico
 prune tests
 prune scripts
 prune ARBEITSDATEIEN

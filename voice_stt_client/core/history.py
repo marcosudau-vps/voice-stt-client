@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
 from voice_stt_client.core.config import HistoryConfig
+from voice_stt_client.core import data_paths
 
 class InjectionStatus(str, Enum):
     PENDING = "pending"
@@ -122,26 +123,19 @@ class TranscriptHistoryManager:
                 self._load_from_db()
 
     def _resolve_db_path(self) -> Path:
-        """Use the common user data directory while preserving old histories."""
-        configured_home = os.environ.get("VOICESTT_CLIENT_HOME")
-        new_path = (
-            Path(configured_home).expanduser()
-            if configured_home
-            else Path.home() / ".voice-stt" / "client"
-        ) / "data" / "transcript_history.db"
-        if configured_home or new_path.exists():
-            return new_path
+        """Use the common user data directory while preserving old histories.
 
-        local_app_data = os.environ.get("LOCALAPPDATA")
-        if local_app_data:
-            legacy_path = (
-                Path(local_app_data)
-                / "RealtimeSTT_Client"
-                / "transcript_history.db"
-            )
-        else:
-            legacy_path = Path.home() / ".realtimestt_client" / "transcript_history.db"
-        return legacy_path if legacy_path.exists() else new_path
+        The layout is resolved at call time (environment as of now); portable
+        mode has no legacy candidates at all.
+        """
+        layout = data_paths.runtime_layout()
+        new_path = layout.home / "data" / "transcript_history.db"
+        if new_path.exists():
+            return new_path
+        for legacy_path in layout.legacy_history_paths:
+            if legacy_path.exists():
+                return legacy_path
+        return new_path
 
     def _get_connection(self) -> sqlite3.Connection:
         """Get a short-lived SQLite connection configured with constraints."""

@@ -7,6 +7,8 @@ import hashlib
 import sys
 from urllib.parse import urlsplit
 
+from voice_stt_client.core.data_paths import LAYOUT as DATA_LAYOUT
+
 
 class CredentialError(RuntimeError):
     def __init__(self):
@@ -27,7 +29,9 @@ def credential_target(origin: str) -> str:
         normalized = f"{parts.scheme}://{host}:{port}"
     except (ValueError, UnicodeError):
         raise ValueError("invalid_credential_origin") from None
-    return "VoiceSTTClient/v2/admin/" + hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    # Portable has its own namespace: installed and portable never read each
+    # other's admin secret (both stay DPAPI-bound to this Windows user).
+    return DATA_LAYOUT.credential_prefix + hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
 class _Credential(ctypes.Structure):
