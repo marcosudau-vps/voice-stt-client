@@ -193,8 +193,8 @@ class TrayController(QObject):
     def hide(self) -> None:
         self.tray.hide()
 
-    def update_v2_runtime_view(self, view) -> None:
-        self._v2_icon.apply_runtime_view(view)
+    def update_v2_runtime_view(self, view) -> bool:
+        return self._v2_icon.apply_runtime_view(view)
 
     def dispose_v2_icon(self) -> None:
         self._v2_icon.dispose()

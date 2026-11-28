@@ -67,12 +67,13 @@ class V2TrayIcon:
             self._blink_phase = None
             self._controller.stop_animation()
 
-    def apply_runtime_view(self, view: RuntimeView) -> None:
+    def apply_runtime_view(self, view: RuntimeView) -> bool:
+        """Return whether the runtime view may update the tray presentation."""
         if self._fatal or self._controller.is_disposed:
-            return
+            return False
         previous = self._view
         if previous is not None and view.generation < previous.generation:
-            return
+            return False
         if previous is not None and view.generation != previous.generation:
             self._revision = -1
         self._view = view
@@ -84,15 +85,13 @@ class V2TrayIcon:
             self._operational = self._recovery_pending = False
         if stopped or blocked or self._retrying(view):
             self._blink_phase = None
-            if blocked:
-                self._show(IndicatorColor.RED)
-            elif stopped:
+            if stopped or blocked:
                 self._show(IndicatorColor.YELLOW)
             else:
                 self._recovery_pending |= self._operational
                 self._operational = False
                 self._show(IndicatorColor.YELLOW, animation="pulse_slow")
-            return
+            return True
 
         mirror = view.mirror
         suppression = mirror.trigger.get("suppressed", {})
@@ -101,18 +100,20 @@ class V2TrayIcon:
         if (switched or (previous is not None and previous.scope != view.scope)
                 or not mirror.audio_available or view.microphone_muted or phase != self._blink_phase):
             self._cancel_blink()
+        return True
 
     def apply_snapshot(self, snapshot: FeedbackSnapshot, presentation: TrayPresentation) -> bool:
         """Return whether the tray may present the decision's text and actions."""
         view = self._view
         if (self._fatal or self._controller.is_disposed or view is None or view.closing
+                or view.transport == Transport.BLOCKED
                 or snapshot.generation != view.generation or snapshot.revision <= self._revision):
             return False
         session_id = view.session_id
         if session_id is None and snapshot.availability == MirrorState.DISCONNECTED:
             # The mirror emits its final disconnected snapshot after the binding is cleared.
             session_id = view.mirror.session_id
-        runtime_controls_icon = (view.recovery_required or view.transport in (*_STOPPED, Transport.BLOCKED)
+        runtime_controls_icon = (view.recovery_required or view.transport in _STOPPED
                                  or self._retrying(view))
         ready_snapshot = snapshot.availability == MirrorState.READY
         if (snapshot.session_id != session_id or (view.ready and not ready_snapshot)

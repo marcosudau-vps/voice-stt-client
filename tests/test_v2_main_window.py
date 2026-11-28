@@ -346,6 +346,66 @@ class TestMainWindow(QtTestCase):
         self.pump(.03)
         self.assertEqual(desktop.overview_page.dictation.title.text(), "Aufnahme läuft")
 
+    def test_blocked_tray_requires_manual_intervention_even_without_a_feedback_snapshot(self):
+        from tests.test_v2_tray_icon import center, decision_for, disconnected
+        from voice_stt_client.ui.presentation import IndicatorColor
+
+        desktop, bridge, _, _ = self.make_desktop()
+        tray = desktop.tray
+        first = demo_runtime()
+        bridge.snapshot_changed.emit(first)
+        bridge.feedback_decision_received.emit(decision_for(first, 1))
+        self.pump(.03)
+        self.assertEqual(tray.status_action.text(), "Bereit")
+        self.assertTrue(tray.toggle_action.isEnabled())
+
+        blocked = replace(disconnected(first), transport="blocked")
+        bridge.snapshot_changed.emit(blocked)
+        self.pump(.03)
+        self.assertEqual(tray.status_action.text(), "Manueller Eingriff erforderlich")
+        tooltip = tray.tray.toolTip()
+        self.assertIn("Manueller Eingriff erforderlich", tooltip)
+        self.assertIn("„Neu verbinden“ → „Server“", tooltip)
+        self.assertFalse(tray.toggle_action.isEnabled())
+
+        bridge.feedback_decision_received.emit(decision_for(blocked, 2))
+        bridge.feedback_decision_received.emit(decision_for(first, 3))
+        self.pump(.03)
+        self.assertEqual(tray.status_action.text(), "Manueller Eingriff erforderlich")
+        self.assertEqual(tray.tray.toolTip(), tooltip)
+        self.assertFalse(tray.toggle_action.isEnabled())
+        self.assertEqual(center(tray.tray.icon()).name(), IndicatorColor.YELLOW.value)
+
+        self.assertTrue(tray.reconnect_server_action.isEnabled())
+        with patch.object(tray, "notify"):
+            tray.reconnect_server_action.trigger()
+        self.assertIn("reconnect_server", bridge.calls)
+        restored = demo_runtime(generation=2, session="manual")
+        bridge.snapshot_changed.emit(replace(restored, transport="connecting", ready=False, session_id=None))
+        self.pump(.03)
+        self.assertIn("Verbindung wird aufgebaut", tray.tray.toolTip())
+        bridge.snapshot_changed.emit(restored)
+        bridge.feedback_decision_received.emit(decision_for(restored, 1))
+        self.pump(.03)
+        self.assertEqual(tray.status_action.text(), "Bereit")
+        self.assertEqual(tray.tray.toolTip(), "RealtimeSTT – Bereit")
+        self.assertTrue(tray.toggle_action.isEnabled())
+        self.assertEqual(center(tray.tray.icon()).name(), IndicatorColor.DARK_GREEN.value)
+        self.assertFalse(tray._v2_icon._controller.is_animating)
+
+    def test_late_blocked_runtime_view_keeps_worker_fatal_tray_presentation(self):
+        from tests.test_v2_tray_icon import center, disconnected
+        from voice_stt_client.ui.presentation import IndicatorColor
+
+        desktop, bridge, _, _ = self.make_desktop()
+        tray = desktop.tray
+        bridge.fatal_error.emit("Synthetischer Core-Abbruch")
+        bridge.snapshot_changed.emit(replace(disconnected(demo_runtime()), transport="blocked"))
+        self.pump(.03)
+        self.assertEqual(tray.status_action.text(), "Core-Fehler")
+        self.assertIn("Synthetischer Core-Abbruch", tray.tray.toolTip())
+        self.assertEqual(center(tray.tray.icon()).name(), IndicatorColor.RED.value)
+
     def test_embedded_logs_ignore_hidden_replies_and_restart_on_reopen(self):
         entered, release = Event(), Event()
 

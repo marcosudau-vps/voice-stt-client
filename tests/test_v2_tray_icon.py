@@ -232,17 +232,23 @@ class TestV2TrayIcon(unittest.TestCase):
         self.feed(current, 3)
         self.assert_look(IndicatorColor.DARK_GREEN)
 
-    def test_blocked_runtime_and_worker_fatal_show_static_red(self):
+    def test_blocked_runtime_stops_reconnect_pulse_and_shows_static_yellow(self):
         current, _ = self.recover()
         down = disconnected(current)
         self.feed(down, 2)
-        self.tray.update_v2_runtime_view(replace(down, transport="blocked", reason="protocol_incompatible"))
-        self.assert_look(IndicatorColor.RED)
+        self.assert_look(IndicatorColor.YELLOW, "pulse_slow")
+        self.feed(replace(down, transport="blocked", reason="protocol_incompatible"), 3)
+        self.assert_look(IndicatorColor.YELLOW)
+        self.assertFalse(self.controller.is_animating)
         manual_retry = demo_runtime(generation=3, session="manual")
         self.feed(manual_retry, 1)
         self.assert_look(IndicatorColor.DARK_GREEN)
+
+    def test_worker_fatal_stops_blink_and_remains_red_after_blocked_view(self):
+        current, _ = self.recover()
+        self.assert_look(IndicatorColor.DARK_GREEN, "blink_triple")
         self.tray.set_fatal_icon()
-        self.feed(disconnected(manual_retry), 2)
+        self.feed(replace(disconnected(current), transport="blocked"), 2)
         self.assert_look(IndicatorColor.RED)
         self.assertFalse(self.controller.is_animating)
 
