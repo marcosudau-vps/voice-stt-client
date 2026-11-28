@@ -272,6 +272,16 @@ class TestTranscriptOverlay(QtTestBase):
         self.assertEqual(self.overlay.label.text(), "Finaler Text")
         self.assertFalse(self.overlay.isVisible())
 
+    def test_final_visibility_expires_even_without_animation_frames(self):
+        from unittest.mock import patch
+
+        with patch.object(self.overlay._fade_animation, "start", return_value=None) as animate:
+            self.overlay.show_transcript("Finaler Text", True)
+            QTest.qWait(350)
+
+        animate.assert_called_once()
+        self.assertFalse(self.overlay.isVisible())
+
     def test_feedback_uses_requested_color(self):
         feedback = presentation_for_feedback(
             TransientEvent(

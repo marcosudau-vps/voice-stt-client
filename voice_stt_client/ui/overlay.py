@@ -75,6 +75,10 @@ class TranscriptOverlay(QWidget):
         self._fade_animation.setDuration(250)
         self._fade_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._fade_animation.finished.connect(self._finish_fade)
+        self._fade_deadline = QTimer(self)
+        self._fade_deadline.setSingleShot(True)
+        self._fade_deadline.setTimerType(Qt.TimerType.PreciseTimer)
+        self._fade_deadline.timeout.connect(self._finish_fade)
         self._set_background(config.background_color)
 
     def _set_background(self, color: str) -> None:
@@ -91,8 +95,7 @@ class TranscriptOverlay(QWidget):
         if not self.config.enabled or not text:
             return
         self._alert_timer.stop()
-        self._fade_timer.stop()
-        self._fade_animation.stop()
+        self._cancel_fade()
         self.setWindowOpacity(self._base_opacity)
         self._set_background(self.config.background_color)
         self.label.setText(text)
@@ -104,6 +107,7 @@ class TranscriptOverlay(QWidget):
         if is_final:
             delay_ms = max(0, int(self.config.fade_after * 1000))
             self._fade_timer.start(delay_ms)
+            self._fade_deadline.start(delay_ms + self._fade_animation.duration())
 
     def show_feedback(self, feedback: FeedbackPresentation) -> None:
         if not self.config.enabled:
@@ -113,8 +117,7 @@ class TranscriptOverlay(QWidget):
             self.status_label.show()
             self._alert_timer.start(max(100, feedback.duration_ms))
             return
-        self._fade_timer.stop()
-        self._fade_animation.stop()
+        self._cancel_fade()
         self.setWindowOpacity(self._base_opacity)
         self._set_background(feedback.color.value)
         self.label.setText(feedback.text)
@@ -144,8 +147,7 @@ class TranscriptOverlay(QWidget):
         if previous is None or (snapshot.generation, snapshot.activation_id, snapshot.phase) != (
             previous.generation, previous.activation_id, previous.phase):
             self._alert_timer.stop()
-        self._fade_timer.stop()
-        self._fade_animation.stop()
+        self._cancel_fade()
         previews = [x for x in snapshot.previews if x.activation_id == snapshot.activation_id]
         self.label.setText(previews[0].text if previews else '')
         self.label.setVisible(bool(previews))
@@ -171,6 +173,7 @@ class TranscriptOverlay(QWidget):
 
     def closeEvent(self, event):
         self._countdown_timer.stop()
+        self._cancel_fade()
         super().closeEvent(event)
 
     def show_hotkey_error(self) -> None:
@@ -211,10 +214,17 @@ class TranscriptOverlay(QWidget):
         self._fade_animation.setEndValue(0.0)
         self._fade_animation.start()
 
+    def _cancel_fade(self) -> None:
+        self._fade_timer.stop()
+        self._fade_deadline.stop()
+        self._fade_animation.stop()
+
     def _finish_fade(self) -> None:
-        if self.windowOpacity() <= 0.01:
-            self.hide()
-            self.setWindowOpacity(self._base_opacity)
+        # The visibility deadline also applies if the Qt animation driver
+        # delays frames or the platform does not apply the opacity property.
+        self._cancel_fade()
+        self.hide()
+        self.setWindowOpacity(self._base_opacity)
 
     def reposition(self) -> None:
         screen = QGuiApplication.primaryScreen()
