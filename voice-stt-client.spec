@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 import PySide6
-from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, copy_metadata
 
 
 ROOT = Path.cwd()
@@ -38,6 +38,8 @@ a = Analysis(
             "voice_stt_client/assets/feedback_sounds/debug",
         ),
         *lefx_catalogues,
+        # The configurator discovers the packaged effect sets via LEFX entry points.
+        *copy_metadata("led-controller-version-3"),
         (str(PACKAGE_ROOT / "ui" / "settings_v2" / "resources"),
          "voice_stt_client/ui/settings_v2/resources"),
     ],
