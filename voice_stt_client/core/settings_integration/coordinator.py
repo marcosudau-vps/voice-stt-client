@@ -96,7 +96,7 @@ class RequestCoordinator:
         self._ids = itertools.count(1)
         self._closed = False
         self.on_idle: Optional[Callable[[], None]] = None
-        self.history: list[tuple[str, str]] = []  # (job name, event) for diagnostics/tests
+        self.history: deque[tuple[str, str]] = deque(maxlen=128)  # (job name, event) for diagnostics/tests
 
     # -- any thread ----------------------------------------------------------
     @property
@@ -120,17 +120,20 @@ class RequestCoordinator:
         return job.future
 
     # -- GUI thread ----------------------------------------------------------
+    def discard_queued(self) -> None:
+        with self._lock:
+            queued, self._queue = self._queue, deque()
+        for job in queued:
+            self.history.append((job.name, "not_executed"))
+            self._settle_future(job, None, NotExecuted("coordinator_closed"))
+
     def close(self) -> None:
         with self._lock:
             if self._closed:
                 return
             self._closed = True
-            queued, self._queue = list(self._queue), deque()
-            running = self._running
-        for job in queued:
-            self.history.append((job.name, "not_executed"))
-            if not job.future.done():
-                job.future.set_exception(NotExecuted("coordinator_closed"))
+            running, self._running = self._running, None
+        self.discard_queued()
         if running is not None:
             self._settle_future(running, None, OutcomeUnclear("dialog_closed"))
             if running.cancel_timer:

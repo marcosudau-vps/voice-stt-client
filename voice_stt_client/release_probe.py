@@ -100,12 +100,12 @@ def desktop_probe(url, qt, packaged_config):
                 time.sleep(.01)
             desktop.show_settings()
             qt.processEvents()
-            if not desktop.settings_dialog.isVisible():
+            if not desktop.settings_page.isVisible():
                 raise RuntimeError('Actual V2 settings did not show')
             runtime = desktop.bridge._controller
             identity = runtime.session.binding.accepted.payload['serverCommit']
             result = dict(result='PASS', serverCommit=identity, settingsVisible=True,
-                settingsTabs=desktop.settings_dialog.tabs.count(),
+                settingsTabs=len(desktop.settings_page.catalog.tree.root.children),
                 coreThreadSeparate=desktop.bridge.worker_thread_id != threading.get_ident(),
                 audioAvailable=runtime.media.audio_available, audioCaptured=runtime.audio.is_running,
                 globalKeysRegistered=bool(desktop.hotkeys._registered_ids))
@@ -120,28 +120,157 @@ def desktop_probe(url, qt, packaged_config):
             guard.release()
 
 
+
+def composed_gui_probe(qt, config):
+    from PySide6.QtCore import QSettings, QTimer, Qt
+    from PySide6.QtWidgets import QTabBar, QToolButton
+    from types import SimpleNamespace
+    from voice_stt_client.core.controller import CommandResult
+    from voice_stt_client.core.observability.query.service import LogQueryService
+    from voice_stt_client.ui.main_window import MainPage, PAGE_LABELS
+    from voice_stt_client.ui.overview_page import BuildInformationDialog
+    from voice_stt_client.ui.settings_v2.editors import EventSoundsEditor, LefxRulesEditor
+    from voice_stt_client.ui.v2_application import V2DesktopApplication
+    from voice_stt_client.ui.v2_core_bridge import V2CoreBridge
+
+    class OfflineBridge(V2CoreBridge):
+        def __init__(self, snapshot):
+            super().__init__(snapshot)
+            self.apply_status = "applied"
+
+        def apply_runtime_config(self, candidate, *, settings_correlation_id=None, done=None):
+            status = self.apply_status
+            QTimer.singleShot(0, self, lambda: done(CommandResult(status == "applied", status)))
+            return True
+
+        def request_audio_devices(self, *, done=None):
+            if done is not None:
+                QTimer.singleShot(0, self, lambda: done(()))
+            return True
+
+        def request_history(self, limit=10, *, done=None):
+            if done is not None:
+                QTimer.singleShot(0, self, lambda: done(()))
+            return True
+
+        def clear_diagnostics(self, clear, *, done):
+            QTimer.singleShot(0, self, lambda: done(clear()))
+            return True
+
+    def wait(predicate):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            qt.processEvents()
+            if predicate():
+                return
+            time.sleep(.01)
+        raise RuntimeError("Timed out waiting for the composed Qt interface.")
+
+    def require(condition, description):
+        if not condition:
+            raise RuntimeError(description)
+
+    guard = SimpleNamespace(release=lambda: None)
+    leds = SimpleNamespace(
+        verify_targets=lambda _: None, watch_device_mute=lambda: None,
+        unavailable_seconds=lambda: 0.0, shutdown=lambda: True)
+    manager = SimpleNamespace(
+        query_service=LogQueryService(), health_snapshot=lambda: None, clear_history=lambda: 3)
+    with tempfile.TemporaryDirectory(prefix="cv2-release-gui-") as folder:
+        prefs = QSettings(str(Path(folder) / "logs.ini"), QSettings.Format.IniFormat)
+        bridge = OfflineBridge(config)
+        desktop = V2DesktopApplication(qt, config, guard, bridge=bridge, led_feedback=leds,
+                                       observability_manager=manager, log_settings=prefs)
+        window, page = desktop.main_window, desktop.settings_page
+        try:
+            desktop.show_main_window()
+            require(not page._started and desktop.overview_page.isVisible(), "Overview started a settings lease.")
+            desktop.overview_page.info_button.click()
+            info = desktop.overview_page.findChild(BuildInformationDialog)
+            require(info is not None and info.isVisible(), "Build information dialog failed.")
+            info.accept()
+
+            window.resize(window.minimumSize())
+            tabs = window.findChild(QTabBar, options=Qt.FindChildOption.FindDirectChildrenOnly)
+            for tab in MainPage:
+                window.navigate(tab)
+                qt.processEvents()
+                expected = list(PAGE_LABELS.values())
+                require([tabs.tabText(i) for i in range(tabs.count())] == expected, "Main navigation is incomplete.")
+                require(all(tabs.rect().contains(tabs.tabRect(i)) for i in range(tabs.count()))
+                        and not any(button.isVisible() for button in tabs.findChildren(QToolButton)),
+                        "Main navigation clipped a tab at minimum size.")
+            desktop.tray.settings_action.trigger()
+            wait(lambda: page.active and page.coordinator.idle)
+            require(page.isVisible() and not page.lease.available and desktop.settings_dialog is None,
+                    "Offline settings lifecycle failed.")
+            tabs_count = len(page.catalog.tree.root.children)
+            require(tabs_count == 9, "Settings tab inventory is incomplete.")
+
+            page.navigate_to("feedback.event_sounds")
+            wait(lambda: page.findChild(EventSoundsEditor) is not None)
+            page.navigate_to("feedback.led_rules")
+            wait(lambda: page.findChild(LefxRulesEditor) is not None and page._lefx_catalogue is not None)
+            catalogue = page._lefx_catalogue
+            targets = tuple(config.feedback_mappings.led_targets())
+            require(bool(catalogue.entries()) and bool(targets), "LEFX has no effects or default targets.")
+            for target in targets:
+                catalogue.resolve(target)
+
+            key = "local.overlay.enabled"
+            wait(lambda: page.session.access(page.session.element(key)).editable)
+            wanted = not desktop.config.overlay.enabled
+            page.session.edit(key, wanted)
+            report = page.apply()
+            wait(lambda: report.finished)
+            require(report.ok and desktop.config.overlay.enabled == wanted, "Settings apply result was not adopted.")
+            bridge.apply_status = "local_apply_failed"
+            page.session.edit(key, not wanted)
+            report = page.apply()
+            wait(lambda: report.finished)
+            require(not report.ok and desktop.config.overlay.enabled == wanted, "Settings apply failure was misreported.")
+            diagnostic = []
+            require(desktop.settings_host.clear_diagnostics(lambda *outcome: diagnostic.append(outcome)),
+                    "Diagnostics action could not be started.")
+            wait(lambda: diagnostic)
+            require(diagnostic == [(True, "3 Diagnoseeinträge gelöscht.")], "Diagnostics completion was lost.")
+
+            page.logs_requested.emit()
+            require(window.current_page == MainPage.LOGS and desktop.log_page.isVisible()
+                    and desktop.log_window is None, "Logs link did not navigate to the embedded page.")
+            page._confirm = lambda _: False
+            window.close()
+            require(window.isVisible(), "Window closed despite a dirty draft and cancellation.")
+            page._confirm = lambda _: True
+            window.close()
+            require(not window.isVisible() and not page.is_dirty(), "Approved close did not discard drafts.")
+            desktop.tray.settings_action.trigger()
+            wait(lambda: page.active)
+            require(page.isVisible() and not desktop.hotkeys._registered_ids, "Settings failed to reopen in isolation.")
+            return dict(mainTabs=list(PAGE_LABELS.values()), settingsTabs=tabs_count, settingsVisible=True,
+                        lefxEntries=len(catalogue.entries()), lefxTargets=len(targets),
+                        localApply=True, applyFailure=True, diagnostics=True, closeReopen=True, embeddedLogs=True)
+        finally:
+            desktop.shutdown()
+            qt.processEvents()
+
 def run_probe(output: Path | None = None, server_url: str | None = None):
     from PySide6.QtCore import QUrl
     from PySide6.QtMultimedia import QAudioDecoder, QMediaDevices, QSoundEffect
     from PySide6.QtWidgets import QApplication
     from voice_stt_client.ui.feedback import resolve_sound_asset
     from voice_stt_client.ui.overlay import TranscriptOverlay
-    from voice_stt_client.ui.settings_dialog import SettingsDialog
     from voice_stt_client.ui.tray import create_status_icon
-    from voice_stt_client.ui.v2_application import V2DesktopApplication
-    del V2DesktopApplication  # Import the entire actual composition, including native ports.
 
     qt = QApplication.instance() or QApplication([])
     audio_output_available = bool(QMediaDevices.audioOutputs())
     config = AppConfig._load_single(DEFAULT_CONFIG_PATH)
     overlay = TranscriptOverlay(config.overlay)
-    dialog = SettingsDialog(config, lambda *_: False, v2_local=True, audio_devices=())
     sounds, effects = {}, []
     try:
-        dialog.show()
         overlay.show_transcript('V2 packaging probe', False)
         qt.processEvents()
-        if not dialog.isVisible() or not overlay.isVisible() or create_status_icon('#35c759').isNull():
+        if not overlay.isVisible() or create_status_icon('#35c759').isNull():
             raise RuntimeError('Qt widgets/icon did not initialize')
         for name, value in vars(config.feedback).items():
             if name.endswith('_sound') and value:
@@ -185,8 +314,11 @@ def run_probe(output: Path | None = None, server_url: str | None = None):
         if any(x.status() != QSoundEffect.Status.Ready for x in effects):
             raise RuntimeError('Qt sound assets failed to load')
         resource_hashes = {}
-        for name in ('protocol-v2-vectors.json','protocol-v2-client-fixtures.json','protocol-v2-provenance.json'):
-            content = resources.files('voice_stt_client').joinpath('resources', name).read_bytes()
+        for relative in ('resources/protocol-v2-vectors.json', 'resources/protocol-v2-client-fixtures.json',
+                         'resources/protocol-v2-provenance.json', 'ui/settings_v2/resources/catalog_bindings.json',
+                         'ui/settings_v2/resources/layout.json'):
+            name = Path(relative).name
+            content = resources.files('voice_stt_client').joinpath(*relative.split('/')).read_bytes()
             json.loads(content)
             resource_hashes[name] = hashlib.sha256(content).hexdigest()
         hello = p.build_hello(clientVersion=__version__, clientCommit=__commit__, clientRunId=p.new_id(),
@@ -195,10 +327,10 @@ def run_probe(output: Path | None = None, server_url: str | None = None):
             packageRoot=str(Path(__file__).resolve().parent), cwd=str(Path.cwd()),
             frozen=bool(getattr(sys, 'frozen', False)), configUrl=config.server.url,
             sounds=sounds, resources=resource_hashes, hello=hello.to_mapping(),
-            gui=dict(platform=qt.platformName(), localTabs=dialog.tabs.count(), overlayVisible=overlay.isVisible(), icon=True,
+            gui=dict(platform=qt.platformName(), overlayVisible=overlay.isVisible(), icon=True,
                 audioOutputAvailable=audio_output_available,
                 soundLoadMode='QSoundEffect' if audio_output_available else 'QAudioDecoder',
-                playbackTest='NOT_RUN'))
+                playbackTest='NOT_RUN', **composed_gui_probe(qt, config)))
         if server_url:
             result['network'] = asyncio.run(network_probe(server_url))
             result['desktop'] = desktop_probe(server_url, qt, config)
@@ -210,5 +342,4 @@ def run_probe(output: Path | None = None, server_url: str | None = None):
             effect.stop()
             effect.deleteLater()
         overlay.close()
-        dialog.close()
         qt.processEvents()

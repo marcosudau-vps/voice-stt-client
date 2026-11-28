@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import threading
 from concurrent.futures import Future
+from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -40,6 +41,9 @@ class SettingsLease(QObject):
     LOST_CODES = ("dialog_closed", "server_origin_changed")
 
     INSPECT_INTERVAL_MS = 2500
+    REPLY_TIMEOUT_MS = 30000
+    MUTATION_TIMEOUT_MS = 130000
+    RECOVERABLE_STEPS = ("load", "inspect", "load_credential", "verify")
 
     def __init__(self, host, coordinator: RequestCoordinator, parent: QObject | None = None):
         super().__init__(parent)
@@ -50,6 +54,12 @@ class SettingsLease(QObject):
         self._view_lock = threading.Lock()
         self._closed = False
         self.available = False
+        self._opening = False
+        self._revision = 0
+        self._runtime_session = None
+        self._reply_timer = QTimer(self)
+        self._reply_timer.setSingleShot(True)
+        self._reply_timer.timeout.connect(self._reply_timed_out)
         self.inspect_timer = QTimer(self)
         self.inspect_timer.setInterval(self.INSPECT_INTERVAL_MS)
         self.inspect_timer.timeout.connect(self._inspect)
@@ -72,12 +82,27 @@ class SettingsLease(QObject):
     def open(self, name: str = "lease.open") -> Future:
         return self._coordinator.submit(name, lambda completion: self._job_open(completion))
 
+    def ensure_open(self) -> None:
+        if self._closed or self.available or self._opening or not self._coordinator.idle:
+            return
+        self._opening = True
+        self.open().add_done_callback(lambda _: self._opening_finished())
+
+    def _opening_finished(self) -> None:
+        self._opening = False
+
+    @property
+    def revision(self) -> int:
+        return self._revision
+
     def rebuild(self) -> Future:
         return self.open("lease.rebuild")
 
     def request(self, operation: str, *, name: str | None = None, **payload) -> Future:
         def start(completion: Completion) -> None:
-            if not self.send(operation, payload, completion.resolve):
+            if operation == "load" and not self.available:
+                self._job_open(completion)
+            elif not self.send(operation, payload, completion.resolve):
                 raise NotExecuted("lease_unavailable")
         return self._coordinator.submit(name or f"lease.{operation}", start)
 
@@ -101,6 +126,8 @@ class SettingsLease(QObject):
             return bool(delivered)
         if self._pending is not None and self._pending[3] is once:
             self._pending = (self._bridge.epoch, request_id, operation, once)
+            self._reply_timer.start(self.REPLY_TIMEOUT_MS if operation in self.RECOVERABLE_STEPS
+                                    else self.MUTATION_TIMEOUT_MS)
         return True
 
     def send_open(self, callback: ReplyCallback) -> bool:
@@ -113,9 +140,12 @@ class SettingsLease(QObject):
                 return False
             bridge.replied.connect(self._on_reply)
             self._bridge = bridge
+        self._invalidate_view("lease_unavailable")
         # V2SettingsBridge.open() == close() (epoch + 1) and request("load").
         self._pending = (self._bridge.epoch + 1, None, "load", callback)
         self._bridge.open()
+        if self._pending is not None:
+            self._reply_timer.start(self.REPLY_TIMEOUT_MS)
         return True
 
     def _job_open(self, completion: Completion) -> None:
@@ -135,16 +165,53 @@ class SettingsLease(QObject):
                 request_id is not None and reply.request_id != request_id):
             return
         self._pending = None
+        self._reply_timer.stop()
+        if reply.view is not None and self._runtime_session is not None:
+            context = reply.view.context
+            # The first reply for a newer generation may beat its Qt snapshot.
+            generation, session_id = self._runtime_session
+            if context.generation < generation or (context.generation == generation
+                    and session_id != context.session_id):
+                reply = SimpleNamespace(epoch=epoch, request_id=request_id, operation=operation,
+                                        view=None, error="connection_changed")
         if reply.view is not None:
             with self._view_lock:
                 self._view = reply.view
             self._set_available(True, "")
             self.view_changed.emit(reply.view)
-        elif reply.error in ("core_unavailable", "dialog_closed", "settings_operation_failed"):
-            self._set_available(False, reply.error)
+        elif operation == "load" or reply.error in self.LOST_CODES or reply.error in (
+                "core_unavailable", "settings_operation_failed", "connection_changed"):
+            self._invalidate_view(reply.error or "lease_unavailable")
         callback(reply)
         if reply.error in self.LOST_CODES and operation != "load" and not self._closed:
             self.lease_lost.emit(reply.error)
+
+    def _invalidate_view(self, reason: str) -> None:
+        self._revision += 1
+        with self._view_lock:
+            self._view = None
+        self._set_available(False, reason)
+
+    def context_changed(self, generation, session_id) -> None:
+        self._runtime_session = (generation, session_id)
+        # A profile apply may itself be reconnecting. Let that exact request
+        # finish; its result must still match the current runtime context.
+        self._revoke_admin()
+        self._invalidate_view("connection_changed")
+
+    def _revoke_admin(self) -> None:
+        revoke = getattr(self._bridge, "revoke_admin", None)
+        if revoke is not None:
+            revoke()
+
+    def _reply_timed_out(self) -> None:
+        if self._pending is None:
+            return
+        if self._pending[2] in self.RECOVERABLE_STEPS:
+            self._end_request("timeout")
+        else:
+            self._revoke_admin()
+            self._invalidate_view("timeout")
 
     def _set_available(self, available: bool, reason: str) -> None:
         changed = available != self.available
@@ -154,9 +221,12 @@ class SettingsLease(QObject):
 
     # -- polling (read only, never queued behind a mutation) -------------------------
     def _inspect(self) -> None:
-        if self._closed or self._bridge is None or not self._coordinator.idle:
+        if self._closed or not self._coordinator.idle:
             return
-        self.request("inspect", name="lease.inspect")
+        if self.available:
+            self.request("inspect", name="lease.inspect")
+        else:
+            self.ensure_open()
 
     def start_polling(self) -> None:
         if not self._closed:
@@ -169,15 +239,23 @@ class SettingsLease(QObject):
         if self._closed:
             return
         self._closed = True
+        self.suspend()
+
+    def suspend(self) -> None:
         self.inspect_timer.stop()
+        self._end_request("dialog_closed")
+
+    def _end_request(self, reason: str) -> None:
+        self._reply_timer.stop()
+        self._invalidate_view(reason)
         pending, self._pending = self._pending, None
         if self._bridge is not None:
             self._bridge.close()
         if pending is not None:
-            from types import SimpleNamespace
-            # The request may have reached the core: callers treat it as unclear.
+            # A command may have reached the core before the view closed.
+            code = reason if pending[2] in self.RECOVERABLE_STEPS else "outcome_unknown"
             pending[3](SimpleNamespace(epoch=pending[0], request_id=pending[1], operation=pending[2],
-                                       view=None, error="dialog_closed"))
+                                       view=None, error=code))
 
 
 def unclear(code: str) -> OutcomeUnclear:

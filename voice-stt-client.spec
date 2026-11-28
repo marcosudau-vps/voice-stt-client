@@ -38,6 +38,8 @@ a = Analysis(
             "voice_stt_client/assets/feedback_sounds/debug",
         ),
         *lefx_catalogues,
+        (str(PACKAGE_ROOT / "ui" / "settings_v2" / "resources"),
+         "voice_stt_client/ui/settings_v2/resources"),
     ],
     hiddenimports=[
         "PySide6.QtMultimedia",
@@ -80,6 +82,8 @@ a = Analysis(
         # The simulator is a diagnostic tool and a separate program; it has no
         # place in a release build.
         "lefx.device.simulated_respeaker",
+        "lefx.config_widget.testlab",
+        "dynamic_settings.testlab",
     ],
     noarchive=False,
     optimize=0,

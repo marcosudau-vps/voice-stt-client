@@ -90,12 +90,18 @@ class SettingsUISession:
         self._key = None
         self._verified_generation = None
         self._credential_saved = False
+        self._admin_epoch = 0
         self._lock = asyncio.Lock()
         self._lease_lock = threading.RLock()
 
     def invalidate(self):
         with self._lease_lock:
             self.active = False
+            self.revoke_admin()
+
+    def revoke_admin(self):
+        with self._lease_lock:
+            self._admin_epoch += 1
             self._key = None
             self._verified_generation = None
 
@@ -142,9 +148,12 @@ class SettingsUISession:
     async def load_credential(self):
         self._guard()
         generation = self.settings.session.generation
+        epoch = self._admin_epoch
         key = await asyncio.to_thread(self.store.read, self.origin)
         with self._lease_lock:
             self._guard(generation)
+            if epoch != self._admin_epoch:
+                raise SettingsError("connection_changed")
             self._key = key
             self._credential_saved = key is not None
             self._verified_generation = None
@@ -154,12 +163,15 @@ class SettingsUISession:
         self._guard()
         generation = self.settings.session.generation
         self._verified_generation = None
+        epoch = self._admin_epoch
         candidate = key or self._key
         if not isinstance(candidate, str) or not candidate or "\r" in candidate or "\n" in candidate:
             raise SettingsError("admin_key_required")
         await self.settings.verify_admin(candidate, origin=self.origin)
         with self._lease_lock:
             self._guard(generation)
+            if epoch != self._admin_epoch:
+                raise SettingsError("connection_changed")
             self._key = candidate
             self._verified_generation = generation
         if remember:
@@ -180,13 +192,24 @@ class SettingsUISession:
         self._credential_saved = False
         return self.view()
 
-    async def patch_server(self, changes):
+    async def patch_server(self, changes, *, expected_revision=None, expected_context=None):
         self._guard()
         generation = self.settings.session.generation
         if not self._key or self._verified_generation != generation:
             raise SettingsError("admin_check_required")
+        def authorize():
+            self._guard(generation)
+            if expected_context is not None and self.context().session_id != expected_context.session_id:
+                raise SettingsError("apply_context_changed")
+            if not self._key or self._verified_generation != generation:
+                raise SettingsError("admin_check_required")
+
+        if expected_context is not None:
+            self._guard(expected_context.generation)
+        authorize()
         try:
-            await self.settings.patch_server(changes, admin_key=self._key, origin=self.origin)
+            await self.settings.patch_server(changes, admin_key=self._key, origin=self.origin,
+                                             expected_revision=expected_revision, authorize=authorize)
         except SettingsError as error:
             if error.status in (401, 403):
                 self._verified_generation = None
@@ -237,7 +260,8 @@ class SettingsUISession:
         ControlConfig(**candidate.controls)
         return candidate
 
-    async def apply_profile(self, profile, context, *, choice=None, drain_choice=None, repair_fields=()):
+    async def apply_profile(self, profile, context, *, choice=None, drain_choice=None, repair_fields=(),
+                            expected_profile=None, expected_session_revision=None, expected_catalog_revision=None):
         """No destruction without a fresh, explicit, identity-bound choice.
 
         Defer persists a future-session wish and leaves input/drain untouched.
@@ -250,8 +274,13 @@ class SettingsUISession:
             current = self.context()
             if current != context:
                 raise SettingsError("apply_context_changed")
-            candidate = self._candidate(profile, repair_fields)
             old = self.settings.profile
+            report = self.settings.report()
+            if expected_profile is not None and (
+                    freeze(asdict(old)) != expected_profile or report.session_revision != expected_session_revision
+                    or report.catalog_revision != expected_catalog_revision):
+                raise SettingsError("settings_revision_conflict")
+            candidate = self._candidate(profile, repair_fields)
             # Saved/deferred intent may already differ from the current Hello.
             # Compare with the authoritative connection, not the saved profile.
             mirror = self.mirror.mirror.view
@@ -275,10 +304,15 @@ class SettingsUISession:
                 raise SettingsError("profile_persistence_required")
             # Port must be transactional and return normally only on commit.
             async def persist_and_adopt():
+                self._guard(context.generation)
+                if self.context() != context:
+                    raise SettingsError("apply_context_changed")
                 try:
                     result = self.persist_profile(deepcopy(candidate))
                     if inspect.isawaitable(result):
                         await result
+                except SettingsError:
+                    raise
                 except Exception:
                     raise SettingsError("profile_persistence_failed") from None
                 self.settings.profile = candidate

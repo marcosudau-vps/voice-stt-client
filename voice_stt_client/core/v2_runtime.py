@@ -327,13 +327,21 @@ class V2Runtime:
         if self.persist_profile is None:
             raise SettingsError('profile_persistence_required')
         if self._switch_lock.locked():
-            # The switch owns the profile/origin binding until its outcome.
             raise SettingsError('server_switch_in_progress')
+        context = self.server_switch_context()
+        origin = self.settings.http.origin
+
         async def commit():
-            value = self.persist_profile(deepcopy(profile))
-            if inspect.isawaitable(value):
-                await value
-            self.config.v2_profile = asdict(profile)
+            async with self._apply_lock:
+                if self._switch_lock.locked():
+                    raise SettingsError('server_switch_in_progress')
+                if self.server_switch_context() != context or self.settings.http.origin != origin:
+                    raise SettingsError('apply_context_changed')
+                value = self.persist_profile(deepcopy(profile))
+                if inspect.isawaitable(value):
+                    await value
+                self.config.v2_profile = asdict(profile)
+
         await self._transaction(commit)
 
     async def _transaction(self, operation):
@@ -869,6 +877,9 @@ class V2Runtime:
             saved = False
             previous_device = self.media.device_available
             audio_changed = candidate.audio != old.audio
+            logs_changed = candidate.event_stream != old.event_stream
+            observability_changed = candidate.logging.observability != old.logging.observability
+            mapping_changed = candidate.feedback_mappings != old.feedback_mappings
             result = CommandResult(False, 'local_apply_failed', 'Lokale Einstellungen konnten nicht übernommen werden.')
             try:
                 candidate.validate()
@@ -887,24 +898,32 @@ class V2Runtime:
                 self.config = deepcopy(candidate)
                 self.history.config = deepcopy(candidate.history)
                 self.queue.config = deepcopy(candidate)
-                self.feedback.reconfigure_mapping(candidate.feedback_mappings)
-                await self.logs.update_config(replace(candidate.server, url=self.session.config.url), candidate.event_stream)
-                self._apply_observability(candidate.logging.observability)
+                if mapping_changed:
+                    self.feedback.reconfigure_mapping(candidate.feedback_mappings)
+                if logs_changed:
+                    await self.logs.update_config(replace(candidate.server, url=self.session.config.url), candidate.event_stream)
+                if observability_changed:
+                    self._apply_observability(candidate.logging.observability)
                 result = CommandResult(True, 'applied')
                 return result
             except Exception:
                 if saved:
                     await asyncio.to_thread(old.save_user)
-                self.audio._config = deepcopy(old.audio)
+                if audio_changed:
+                    self.audio._config = deepcopy(old.audio)
                 self.config = old
                 self.history.config = deepcopy(old.history)
                 self.queue.config = deepcopy(old)
-                self.feedback.reconfigure_mapping(old.feedback_mappings)
-                await self.logs.update_config(replace(old.server, url=self.session.config.url), old.event_stream)
-                self._apply_observability(old.logging.observability)
+                if mapping_changed:
+                    self.feedback.reconfigure_mapping(old.feedback_mappings)
+                if logs_changed:
+                    await self.logs.update_config(replace(old.server, url=self.session.config.url), old.event_stream)
+                if observability_changed:
+                    self._apply_observability(old.logging.observability)
                 return result
             finally:
-                self.media.set_device_available(previous_device)
+                if audio_changed:
+                    self.media.set_device_available(previous_device)
                 binding = self.session.binding
                 # This port admits only local preferences: session/trigger
                 # changes require SettingsUISession. Observe the completed

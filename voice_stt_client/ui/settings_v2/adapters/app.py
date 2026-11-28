@@ -38,15 +38,24 @@ class AppActionsAdapter(PageAdapter):
 
     # -- GUI thread (jobs) -----------------------------------------------------------------
     def _start_reconnect_server(self, completion, params) -> None:
-        if not self.host.reconnect_server(lambda result: completion.resolve(ActionResult(
-                bool(getattr(result, "success", True)), "Neuverbindung angefordert."))):
+        def done(result):
+            code = getattr(result, "status", "settings_operation_failed")
+            success = bool(getattr(result, "success", False))
+            completion.resolve(ActionResult(success, "Vorherige Verbindung beendet; neuer Verbindungsaufbau läuft."
+                                            if success else message(code)))
+
+        if not self.host.reconnect_server(done):
             completion.resolve(ActionResult(False, message("core_unavailable")))
 
     def _start_history_clear(self, completion, params) -> None:
-        ok = self.host.clear_history()
-        if ok and self.on_history_changed is not None:
-            self.on_history_changed()
-        completion.resolve(ActionResult(ok, "Verlaufslöschung angefordert." if ok else message("core_unavailable")))
+        def done(count):
+            if count is not None and self.on_history_changed is not None:
+                self.on_history_changed()
+            text = "Verlaufslöschung konnte nicht bestätigt werden." if count is None else f"{count} Einträge gelöscht."
+            completion.resolve(ActionResult(count is not None, text))
+
+        if not self.host.clear_history(done):
+            completion.resolve(ActionResult(False, message("core_unavailable")))
 
     def _start_microphone_test(self, completion, params) -> None:
         try:
@@ -64,10 +73,10 @@ class AppActionsAdapter(PageAdapter):
 
     def _start_led_reconnect(self, completion, params) -> None:
         ok = self.host.reconnect_led_device()
-        completion.resolve(ActionResult(ok, "LED-Gerät wird neu verbunden." if ok else "LED-Neuverbindung nicht verfügbar."))
+        completion.resolve(ActionResult(ok, "LED-Ausgabe neu initialisiert." if ok else "LED-Ausgabe konnte nicht neu initialisiert werden."))
 
     def _start_clear_diagnostics(self, completion, params) -> None:
-        if not self.host.clear_diagnostics(lambda text: completion.resolve(ActionResult(True, text))):
+        if not self.host.clear_diagnostics(lambda ok, text: completion.resolve(ActionResult(ok, text))):
             completion.resolve(ActionResult(False, "Diagnosehistorie nicht verfügbar."))
 
 

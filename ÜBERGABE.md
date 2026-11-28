@@ -1,3 +1,7 @@
+## AP-04C_03 · Lokale Übergabe
+
+Isolierter System-Theme-Demo-Start im Integrationscheckout mit .\venv\Scripts\python.exe -m scripts.manual_test_v2_main_window. Für den Paket-Smoke steht der EXE-Parameter --verify-gui-runtime zur Verfügung. Für eine Entwicklungsinstallation vor pip install -r requirements-dev.txt den Installer scripts/install_dsw_wheel.py mit --wheel und dem freigegebenen DSW-Wheel ausführen. Der Bericht und die genaue Artefaktzuordnung liegen in ..\nachweise\AP-04C_03.
+
 ## AP-04C · Etappe 1 · Lokale Übergabe vom 27.11.2026
 
 Qt-Dummy-Start im Integrationscheckout mit `.\venv\Scripts\python.exe -m scripts.manual_test_v2_main_window`. Die Einstellungen-Registerkarte öffnet vorübergehend den bestehenden Dialog mit seinem eigenen Apply- und Lease-Lifecycle. Für Etappe 2 wird das Widget am Slot `MainPage.SETTINGS` ausgetauscht. Architektur, Modellautorität, Build-Identität und Prüfbefehle stehen im separaten Nachweisordner `..\nachweise\AP-04C_01`.

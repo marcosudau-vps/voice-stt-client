@@ -9,7 +9,7 @@ import threading
 import uuid
 from typing import Callable, Optional
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 
 from voice_stt_client.core.config import AppConfig
 from voice_stt_client.core.controller import CommandResult
@@ -33,6 +33,7 @@ class CoreBridge(QObject):
     text_received = Signal(int, str, bool)
     transport_changed = Signal(object)
     command_completed = Signal(str, object)
+    _request_completed = Signal(object, object)
     history_received = Signal(object)
     core_started = Signal(int)
     core_stopped = Signal()
@@ -46,6 +47,7 @@ class CoreBridge(QObject):
         observability=NULL_INGRESS,
     ) -> None:
         super().__init__(parent)
+        self._request_completed.connect(self._deliver_request, Qt.ConnectionType.QueuedConnection)
         self.config = config
         self._observability = observability
         self._observe = ClientEventEmitter(observability, component="ui.core_bridge")
@@ -362,12 +364,16 @@ class CoreBridge(QObject):
                 "apply_runtime_config", command_id, correlation_id
             )
 
+    def _deliver_request(self, callback, result) -> None:
+        callback(result)
+
     def _submit_sync(
         self,
         name: str,
         callback: Callable[[V2Runtime], object],
         *,
         history_result: bool = False,
+        done: Optional[Callable[[object], None]] = None,
     ) -> bool:
         # A history read is a query, not an intentional user action, so it is
         # not an audit command (CONTRACTS §2.2: audit is "vom Nutzer oder vom
@@ -395,8 +401,10 @@ class CoreBridge(QObject):
                 result = ReinsertionResult(
                     status=ReinsertionStatus.FAILED,
                     reason="command_exception",
-                    error_message=str(exc),
+                    error_message=str(exc) if done is None else "",
                 )
+            if done is not None:
+                self._request_completed.emit(done, result)
             if history_result:
                 self.history_received.emit(result)
             else:

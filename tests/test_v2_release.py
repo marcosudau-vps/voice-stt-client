@@ -121,6 +121,8 @@ class BuildIdentity(unittest.TestCase):
             files = {'wheel': root/'candidate.whl', 'sdist': root/'candidate.tar.gz'}
             content = {name.relative_to(ROOT).as_posix(): name.read_bytes()
                 for name in (ROOT/'voice_stt_client/resources').glob('*.json')}
+            for path in (ROOT/'voice_stt_client/ui/settings_v2/resources').glob('*.json'):
+                content[path.relative_to(ROOT).as_posix()] = path.read_bytes()
             content['voice_stt_client/config.yaml'] = DEFAULT_CONFIG_PATH.read_bytes()
             for index in range(8): content[f'voice_stt_client/assets/{index}.wav'] = b'fixture'
             identity = dict(schemaVersion=1, version=__version__, clientCommit='d'*40,

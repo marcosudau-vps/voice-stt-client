@@ -157,7 +157,7 @@ class FeedbackAdapter(PageAdapter):
                                             message("stale_revision"), self.current(k)) for k in keys])
             return
         try:
-            candidate, led_changed = self._candidate(config, parsed, check_files=False)
+            candidate, _ = self._candidate(config, parsed, check_files=False)
         except (SoundDraftError, ValueError, TypeError) as error:
             text = str(error) if isinstance(error, SoundDraftError) else "Ungültige Feedbackzuordnung."
             completion.resolve([WriteResult(k, WriteStatus.REJECTED, text, self.current(k)) for k in keys])
@@ -172,13 +172,16 @@ class FeedbackAdapter(PageAdapter):
             if self.on_config_applied is not None:
                 self.on_config_applied(config_now)
             if outcome.success:
-                text = "Feedback übernommen." + (" LED-Zuordnung neu geladen." if led_changed else "")
+                led_pending = outcome.status == "applied_led_restart_failed"
+                text = message(outcome.status) if led_pending else "Feedback übernommen."
                 self.set_status(text)
-                completion.resolve([WriteResult(k, WriteStatus.APPLIED, text, self.current(k)) for k in keys])
+                completion.resolve([WriteResult(k, WriteStatus.PENDING if led_pending and k in LED_KEYS
+                                                else WriteStatus.APPLIED, text, self.current(k)) for k in keys])
             else:
-                text = message("local_apply_failed") + (f" {outcome.message}" if outcome.message else "")
+                unknown = outcome.status == "outcome_unknown"
+                text = message(outcome.status) + (f" {outcome.message}" if outcome.message else "")
                 self.set_status(text)
-                completion.resolve([WriteResult(k, WriteStatus.REJECTED, text, self.current(k)) for k in keys])
+                completion.resolve([WriteResult(k, WriteStatus.UNKNOWN if unknown else WriteStatus.REJECTED, text, self.current(k)) for k in keys])
 
         if not self.host.apply_local(candidate, frozenset({ApplyPolicy.IMMEDIATE}), done):
             reason = self.host.last_apply_error() or message("core_unavailable")

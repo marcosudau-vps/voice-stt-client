@@ -351,6 +351,7 @@ class SettingsService:
         self.snapshot_timeout = snapshot_timeout
         self.schema = {}
         self.server_revision = None
+        self._server_values_scope = None
         self.server_requested, self.server_effective = {}, {}
         self.catalog = None
         self.catalog_stale = True
@@ -436,8 +437,8 @@ class SettingsService:
             self._guard(generation, binding)
             definitions, revision, requested, effective, parsed_catalog = parse_metadata(
                 schema, server, catalog, target_revision=self._catalog_target_revision)
-            self.schema, self.server_revision = definitions, revision
-            self.server_requested, self.server_effective = requested, effective
+            self.schema = definitions
+            self._adopt_server_values(generation, revision, requested, effective)
             # Revisions can repeat on reconnect, including after a server restart.
             scope = (self.session.config.url, generation, schema.get('serverCommit'))
             if self._catalog_scope != scope or self.catalog.revision != parsed_catalog.revision:
@@ -643,9 +644,17 @@ class SettingsService:
         body = await self._get("/api/v2/settings/server")
         self._guard(generation)
         revision, requested, effective = self._parse_server(body)
-        self.server_revision, self.server_requested, self.server_effective = revision, requested, effective
+        self._adopt_server_values(generation, revision, requested, effective)
         self._publish()
         return p._freeze(body)
+
+    def _adopt_server_values(self, generation, revision, requested, effective):
+        scope = (self.http.origin, generation)
+        if (scope == self._server_values_scope and self.server_revision is not None
+                and revision < self.server_revision):
+            return
+        self._server_values_scope = scope
+        self.server_revision, self.server_requested, self.server_effective = revision, requested, effective
 
     def _require_origin(self, origin):
         # An admin key belongs to exactly one origin. A server switch rebinds
@@ -653,7 +662,7 @@ class SettingsService:
         if origin is not None and self.http.origin != origin:
             raise SettingsError("server_origin_changed")
 
-    async def patch_server(self, changes, *, admin_key, origin=None):
+    async def patch_server(self, changes, *, admin_key, origin=None, expected_revision=None, authorize=None):
         """Single explicit admin transaction. Any error reloads; never auto-retry.
 
         Call again only after a deliberate user transaction. An uncertain PATCH
@@ -666,6 +675,10 @@ class SettingsService:
             await self.read_server()
             self._validate_changes(changes, "server", changes)
             revision = self.server_revision
+            if expected_revision is not None and revision != expected_revision:
+                raise SettingsError("settings_revision_conflict")
+            if authorize is not None:
+                authorize()
             try:
                 response = await self.http.request("PATCH", "/api/v2/settings/server",
                     body={"baseSettingsRevision": revision, "changes": deepcopy(changes)}, admin_key=admin_key)
@@ -741,6 +754,7 @@ class SettingsService:
             await asyncio.gather(*tasks, return_exceptions=True)
             self.http, self.profile = http, deepcopy(profile)
             self.schema, self.server_revision = {}, None
+            self._server_values_scope = None
             self.server_requested, self.server_effective = {}, {}
             self.catalog, self.catalog_stale = None, True
             self._catalog_scope = None

@@ -71,9 +71,11 @@ class V2CoreBridge(CoreBridge):
             if self._controller is not None:
                 self._controller.config = deepcopy(candidate)
         except BaseException:
-            if saved:
-                await asyncio.to_thread(old.save_user)
-            await self._qt('profile_rollback', token)
+            try:
+                if saved:
+                    await asyncio.to_thread(old.save_user)
+            finally:
+                await self._qt('profile_rollback', token)
             raise
 
     def settings_bridge(self, parent=None):
@@ -82,24 +84,28 @@ class V2CoreBridge(CoreBridge):
             return None
         return V2SettingsBridge(loop, runtime.settings_ui_session, parent)
 
-    def request_audio_devices(self):
-        loop, runtime = self._get_target()
-        if loop is None or runtime is None:
-            return False
-        async def load():
+    def request_audio_devices(self, *, done=None):
+        async def load(runtime):
             async def scan():
                 return tuple(await asyncio.to_thread(AudioCapture.list_devices))
-            try:
-                devices = await runtime._transaction(scan)
-                if not runtime.is_closing:
-                    self.audio_devices_received.emit(devices)
-            except Exception:
-                self.audio_devices_received.emit(())
-        try:
-            asyncio.run_coroutine_threadsafe(load(), loop)
-            return True
-        except RuntimeError:
-            return False
+            return await runtime._transaction(scan)
+
+        return self._submit_call('get_audio_devices', load, done=done or self.audio_devices_received.emit,
+                                 audit=False)
+
+    def microphone_test(self, record, *, done):
+        async def test(runtime):
+            media = runtime.media
+            async with media._capture_lock:
+                operation = media._capture_operation
+                if (runtime.is_closing or runtime.audio.is_running
+                        or (operation is not None and not operation.done())
+                        or runtime.mirror.mirror.view.input.activation_id is not None):
+                    return CommandResult(False, 'microphone_busy')
+                # Production capture/recovery and shutdown use the same lock.
+                return await self._qt('microphone_test', record)
+
+        return self._submit_call('microphone_test', test, done=done)
 
     def press_control(self, slot):
         """Bind physical impulses to the Qt-published generation/activation."""
@@ -146,33 +152,89 @@ class V2CoreBridge(CoreBridge):
             return None
         return apply_context(view.generation, view.session_id, view.mirror)
 
-    def _submit_call(self, name, call):
-        command_id, correlation_id = self._new_command_ids()
-        self._observe_command_requested(name, command_id, correlation_id)
+    def _submit_call(self, name, call, *, done=None, audit=True):
+        command_id, correlation_id = self._new_command_ids() if audit else (None, None)
+        if audit:
+            self._observe_command_requested(name, command_id, correlation_id)
+
+        def reject():
+            if audit:
+                self._reject_command(name, command_id, correlation_id)
+            return False
+
         loop, runtime = self._get_target()
         if loop is None or runtime is None or loop.is_closed():
-            return self._reject_command(name, command_id, correlation_id)
+            return reject()
+
+        async def invoke():
+            try:
+                return await call(runtime)
+            except asyncio.CancelledError:
+                return CommandResult(False, 'outcome_unknown')
+            except Exception as error:
+                return CommandResult(False, getattr(error, 'code', 'outcome_unknown'))
+
+        def complete(task):
+            result = (CommandResult(False, 'outcome_unknown') if task.cancelled() else task.result())
+            if audit:
+                self._observe_command_completed(name, command_id, correlation_id, result)
+                self.command_completed.emit(name, result)
+            if done is not None:
+                self._request_completed.emit(done, result)
+
         def schedule():
-            task = loop.create_task(call(runtime))
-            task.add_done_callback(lambda done: self._finish_async_command(name, done, command_id, correlation_id))
+            loop.create_task(invoke()).add_done_callback(complete)
+
         try:
             loop.call_soon_threadsafe(schedule)
             return True
         except RuntimeError:
-            return self._reject_command(name, command_id, correlation_id)
+            return reject()
 
-    def test_server_candidate(self, base_url, route='/ws/v2'):
-        """Result: command_completed('test_server_candidate', ServerProbeResult)."""
+    def test_server_candidate(self, base_url, route='/ws/v2', *, done=None):
         return self._submit_call('test_server_candidate',
-                                 lambda runtime: runtime.test_server_candidate(base_url, route))
+                                 lambda runtime: runtime.test_server_candidate(base_url, route), done=done)
 
-    def switch_server(self, base_url, route='/ws/v2', *, context, choice=None, drain_choice=None):
-        """Result: command_completed('switch_server', ServerSwitchResult)."""
+    def switch_server(self, base_url, route='/ws/v2', *, context, choice=None, drain_choice=None, done=None):
         return self._submit_call('switch_server', lambda runtime: runtime.switch_server(
-            base_url, route, context=context, choice=choice, drain_choice=drain_choice))
+            base_url, route, context=context, choice=choice, drain_choice=drain_choice), done=done)
 
-    def apply_runtime_config(self, candidate, *, settings_correlation_id=None):
-        return super().apply_runtime_config(deepcopy(candidate), settings_correlation_id=settings_correlation_id)
+    def reconnect_server(self, *, done=None):
+        return self._submit_call('reconnect_server', lambda runtime: runtime.reconnect_server(), done=done)
+
+    def apply_runtime_config(self, candidate, *, settings_correlation_id=None, done=None):
+        snapshot = deepcopy(candidate)
+        return self._submit_call('apply_runtime_config', lambda runtime: runtime.apply_runtime_config(
+            snapshot, correlation_id=settings_correlation_id), done=done)
+
+    def request_history(self, limit=10, *, done=None):
+        if done is None:
+            return super().request_history(limit)
+        return self._submit_call('get_recent_entries',
+                                 lambda runtime: self._history_read(runtime, limit), done=done, audit=False)
+
+    async def _history_read(self, runtime, limit):
+        return await asyncio.to_thread(runtime.get_recent_entries, limit)
+
+    def reinsert_entry(self, entry_id, *, done=None):
+        if done is None:
+            return super().reinsert_entry(entry_id)
+        return self._submit_sync('reinsert_entry', lambda runtime: runtime.reinsert_entry(entry_id), done=done)
+
+    def delete_history_entry(self, entry_id, *, done=None):
+        return self._submit_sync('delete_history_entry', lambda runtime: runtime.delete_history_entry(entry_id),
+                                 done=done)
+
+    def clear_history(self, *, done=None):
+        return self._submit_sync('clear_history', lambda runtime: runtime.clear_history(), done=done)
+
+    def clear_diagnostics(self, clear, *, done):
+        async def invoke(runtime):
+            try:
+                return await asyncio.to_thread(clear)
+            except TimeoutError:
+                return CommandResult(False, 'diagnostics_timeout')
+        return self._submit_call('clear_diagnostics', invoke, done=done, audit=False)
 
     def stop(self, timeout=10):
         """Keep Qt transaction replies flowing while its core shuts down."""
@@ -188,8 +250,12 @@ class V2CoreBridge(CoreBridge):
                 coroutine.close()
         deadline = time.monotonic() + timeout
         app = QApplication.instance()
+        gui_thread = app is not None and threading.current_thread() is threading.main_thread()
         while thread is not None and thread.is_alive() and time.monotonic() < deadline:
-            if app is not None and threading.current_thread() is threading.main_thread():
+            if gui_thread:
                 app.processEvents()
             thread.join(.01)
+        if gui_thread:
+            # Drain final results posted between the last pump and the join.
+            app.processEvents()
         return thread is None or not thread.is_alive()

@@ -43,10 +43,15 @@ jobs:
           cache-dependency-path: |
             requirements.txt
             requirements-dev.txt
+            scripts/install_dsw_wheel.py
 
       - name: Install dependencies
+        env:
+          VOICE_STT_DSW_WHEEL_URL: ${{ secrets.VOICE_STT_DSW_WHEEL_URL }}
         run: |
           python -m pip install --upgrade pip
+          python scripts/install_dsw_wheel.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install -r requirements-dev.txt
 
       - name: Run complete test suite

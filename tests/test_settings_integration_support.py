@@ -255,23 +255,27 @@ class FakeHost:
         QTimer.singleShot(0, lambda: done(entries))
         return True
 
-    def reinsert_history_entry(self, entry_id):
+    def reinsert_history_entry(self, entry_id, done):
         self.calls.append(("reinsert", entry_id))
-        return self.reinsert_ok
-
-    def delete_history_entry(self, entry_id):
-        self.calls.append(("delete", entry_id))
-        self.history_entries = [e for e in self.history_entries if getattr(e, "id", None) != entry_id]
+        done(self.reinsert_ok)
         return True
 
-    def clear_history(self):
+    def delete_history_entry(self, entry_id, done):
+        self.calls.append(("delete", entry_id))
+        self.history_entries = [e for e in self.history_entries if getattr(e, "id", None) != entry_id]
+        done(True)
+        return True
+
+    def clear_history(self, done):
         self.calls.append(("clear_history",))
+        count = len(self.history_entries)
         self.history_entries = []
+        done(count)
         return True
 
     def clear_diagnostics(self, done):
         self.calls.append(("clear_diagnostics",))
-        done("Diagnosehistorie gelöscht (Testhost).")
+        done(True, "Diagnosehistorie gelöscht (Testhost).")
         return True
 
     def hotkey_suggestion(self, excluded):

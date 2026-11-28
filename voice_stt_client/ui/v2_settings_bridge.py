@@ -38,6 +38,7 @@ class V2SettingsBridge(QObject):
         self._request_id = 0
         self._session = None
         self._future = None
+        self._operation = None
         self._open = False
         self._lease_lock = threading.RLock()
 
@@ -54,6 +55,11 @@ class V2SettingsBridge(QObject):
         self._open = True
         self.request("load")
 
+    def revoke_admin(self):
+        with self._lease_lock:
+            if self._session is not None:
+                self._session.revoke_admin()
+
     def close(self):
         with self._lease_lock:
             self._open = False
@@ -63,8 +69,12 @@ class V2SettingsBridge(QObject):
                 # Lease invalidation precedes task cancellation.
                 session.invalidate()
         if self._future is not None:
-            self._future.cancel()
+            # Let an admitted mutation finish on its original core authority.
+            # The old UI epoch will ignore the result.
+            if self._operation not in ("patch_server", "apply_profile", "delete_credential"):
+                self._future.cancel()
             self._future = None
+            self._operation = None
 
     def request(self, operation, **payload):
         if not self._open or self.busy or operation not in (
@@ -112,6 +122,7 @@ class V2SettingsBridge(QObject):
             self.replied.emit(UIReply(epoch, request_id, operation, error="core_unavailable"))
             return None
         self._future = future
+        self._operation = operation
 
         def finished(result):
             try:

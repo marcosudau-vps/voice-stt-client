@@ -1,3 +1,7 @@
+## AP-04C_03 · Lokale Endintegration
+
+Das Hauptfenster verwendet eine eingebettete Einstellungen-Seite mit DSW 1.2.0 und LEFX 3.0.5. Die lokale Kandidatenversion ist 2.0.0. Der separate Nachweisordner AP-04C_03 führt die Commit- und Artefaktidentität, Prüfresultate und Freigabepunkte.
+
 ## AP-04C · Etappe 1 · Lokaler Prüfkandidat vom 27.11.2026
 
 AP-04A/R01 und AP-04B sind auf `work/v2-final-integration` zusammengeführt. Das V2-Hauptfenster bündelt Übersicht, Einstellungen und Logs. Projektion, öffentlicher Modellstatus und sichtbarkeitsgebundener Log-Lifecycle sind separat prüfbar. Das native Dummy-Programm und der vollständige kandidatengebundene Teststand sind im separaten Nachweisordner `..\nachweise\AP-04C_01` beschrieben.

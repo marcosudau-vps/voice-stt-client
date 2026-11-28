@@ -17,9 +17,9 @@ from unittest.mock import patch
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
-from PySide6.QtCore import QSettings, qVersion
+from PySide6.QtCore import QSettings, Qt, qVersion
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QToolButton
 
 from tests.test_obs050_ui import FakeManager, FakeService, view as log_record
 from tests.test_ui_application import FakeBridge, FakeGuard, FakeHotkeyBackend, FakeLedFeedback
@@ -27,8 +27,9 @@ from tests.test_v2_main_window import ENDPOINT, demo_runtime
 from voice_stt_client.core.config import AppConfig
 from voice_stt_client.core.protocol_v2 import InputPhase
 from voice_stt_client.core.version import __commit__
-from voice_stt_client.ui.main_window import MainPage
+from voice_stt_client.ui.main_window import MainPage, PAGE_LABELS
 from voice_stt_client.ui.overview_page import BuildInformationDialog, DARK_TONES, LIGHT_TONES
+from voice_stt_client.ui.settings_v2.editors import EventSoundsEditor, LefxRulesEditor
 from voice_stt_client.ui.v2_application import V2DesktopApplication
 
 
@@ -147,7 +148,7 @@ def capture(app, desktop, bridge, service, folder, theme):
             app.processEvents()
         else:
             assert window.current_page == MainPage.SETTINGS
-            assert desktop.settings_panel.open_button.isVisible()
+            assert desktop.settings_page.isVisible()
         save(window, scene)
         if scene == "idle":
             card_image = overview.connection.grab().toImage()
@@ -162,9 +163,15 @@ def capture(app, desktop, bridge, service, folder, theme):
     dialog.accept()
 
     window.resize(window.minimumSize())
-    desktop.show_main_window()
-    assert window.size() == window.minimumSize()
-    save(window, "minimum-uebersicht")
+    for page_id in MainPage:
+        window.open_page(page_id)
+        app.processEvents()
+        assert window.size() == window.minimumSize()
+        navigation = window._tabs
+        assert [navigation.tabText(i) for i in range(navigation.count())] == list(PAGE_LABELS.values())
+        assert all(navigation.rect().contains(navigation.tabRect(i)) for i in range(navigation.count()))
+        assert not any(button.isVisible() for button in navigation.findChildren(QToolButton))
+        save(window, f"minimum-{page_id}")
     desktop.show_logs()
     wait(app, lambda: logs.model.rowCount() >= 6)
     logs.table.setCurrentIndex(logs.model.index(0, 0))
@@ -179,11 +186,19 @@ def capture(app, desktop, bridge, service, folder, theme):
     assert window.isVisible() and window.current_page == MainPage.OVERVIEW
     assert len(service.queries) == q
     desktop.tray.settings_action.trigger()
-    desktop.settings_panel.open_button.click()
-    assert desktop.settings_dialog.isVisible()
-    desktop._local_dialog.show_logs_button.click()
+    page = desktop.settings_page
+    assert page.isVisible()
+    window.resize(min(size.width() - 28, 1030), min(size.height() - 56, 655))
+    for key, name, cls in (("feedback.event_sounds", "feedback-akustisch", EventSoundsEditor),
+                           ("feedback.led_rules", "feedback-visuell", LefxRulesEditor)):
+        assert page.navigate_to(key)
+        wait(app, lambda: any(w.isVisible() for w in page.findChildren(cls)))
+        save(window, name)
+    page.logs_requested.emit()
     assert window.current_page == MainPage.LOGS and desktop.log_window is None
-    desktop.settings_dialog.close()
+    assert desktop.settings_dialog is None
+    result["windowDevicePixelRatio"] = window.devicePixelRatio()
+    result["logicalDpi"] = window.logicalDpiX()
 
     dark = theme == "dark"
     colors = DARK_TONES if dark else LIGHT_TONES
@@ -200,15 +215,20 @@ def capture(app, desktop, bridge, service, folder, theme):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--theme", choices=("light", "dark"), default="light")
+    parser.add_argument("--theme", choices=("light", "dark"), help="Palette override for visual tests")
     parser.add_argument("--state", choices=SCENES, default="idle")
     parser.add_argument("--screenshots", type=Path, help="Take all screenshots and exit")
     args = parser.parse_args()
     app = QApplication(["voice-stt-client-demo", "-platform", "windows"])
-    app.setStyle("Fusion")
     app.setApplicationName("Voice STT Client AP-04C Demo")
     app.setOrganizationName("Voice STT Demo")
-    set_theme(app, args.theme)
+    if args.theme is not None:
+        app.setStyle("Fusion")
+        set_theme(app, args.theme)
+    effective = "dark" if app.palette().color(QPalette.ColorRole.Window).lightness() < 128 else "light"
+    scheme = app.styleHints().colorScheme()
+    if args.theme is None and scheme is not Qt.ColorScheme.Unknown:
+        assert effective == ("dark" if scheme == Qt.ColorScheme.Dark else "light")
     with TemporaryDirectory(prefix="voice-stt-ap04c-dummy-") as folder:
         desktop, bridge, service, backend, guard = make_desktop(app, folder)
         try:
@@ -217,12 +237,13 @@ def main():
                 stage(desktop, bridge, args.state, 1)
                 return app.exec()
             assert app.platformName() == "windows"
-            result = capture(app, desktop, bridge, service, args.screenshots, args.theme)
+            result = capture(app, desktop, bridge, service, args.screenshots, effective)
         finally:
             desktop.shutdown()
         assert not desktop.main_window.isVisible() and guard.released == 1
         assert not backend.registered and "start" not in bridge.calls
-        result.update(platform=app.platformName(), qt=qVersion(), theme=args.theme, head=__commit__)
+        result.update(platform=app.platformName(), qt=qVersion(), theme=effective, themeOverride=args.theme,
+                      systemColorScheme=scheme.name, head=__commit__)
         print(json.dumps(result, indent=2))
     return 0
 

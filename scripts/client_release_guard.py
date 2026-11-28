@@ -51,7 +51,9 @@ def validate_distributions(files: dict[str, Path], expected_commit: str | None =
     required = {'voice_stt_client/config.yaml', 'voice_stt_client/build_identity.json',
         'voice_stt_client/resources/protocol-v2-vectors.json',
         'voice_stt_client/resources/protocol-v2-client-fixtures.json',
-        'voice_stt_client/resources/protocol-v2-provenance.json'}
+        'voice_stt_client/resources/protocol-v2-provenance.json',
+        'voice_stt_client/ui/settings_v2/resources/catalog_bindings.json',
+        'voice_stt_client/ui/settings_v2/resources/layout.json'}
     for kind in ('wheel', 'sdist'):
         if kind == 'wheel':
             with zipfile.ZipFile(files[kind]) as archive:

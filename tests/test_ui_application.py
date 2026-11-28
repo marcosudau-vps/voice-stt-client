@@ -87,7 +87,10 @@ class FakeBridge(QObject):
 
     def delete_history_entry(self, entry_id): return True
     def clear_history(self): return True
-    def request_audio_devices(self): return True
+    def request_audio_devices(self, *, done=None):
+        if done is not None:
+            done(())
+        return True
 
     def toggle_dictation(self):
         self.calls.append("toggle")
@@ -101,8 +104,11 @@ class FakeBridge(QObject):
         self.calls.append(("reinsert_entry", entry_id))
         return True
 
-    def request_history(self, limit=10):
-        self.calls.append(("history", limit))
+    def request_history(self, limit=10, *, done=None):
+        if done is not None:
+            done(())
+        else:
+            self.calls.append(("history", limit))
         return True
 
     def report_local_feedback(self, event_type, details=None, *, wait_timeout=None):

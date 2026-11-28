@@ -311,12 +311,14 @@ class TestMainWindow(QtTestCase):
         self.assertIsNone(desktop.log_window)
         self.assertEqual(window.findChildren(LogWindow), [])
         desktop.tray.settings_action.trigger()
-        desktop.settings_panel.open_button.click()
-        self.assertTrue(desktop.settings_dialog.isVisible())
+        self.pump(.03)
+        page = desktop.settings_page
+        self.assertTrue(page.isVisible())
         self.assertIsNotNone(bridge.settings_port)
-        desktop._local_dialog.show_logs_button.click()
+        page.logs_requested.emit()
         self.assertEqual(window.current_page, MainPage.LOGS)
-        self.assertTrue(desktop.settings_dialog.isVisible())
+        self.assertFalse(page.isVisible())
+        self.assertIsNone(desktop.settings_dialog)
         desktop.shutdown()
         desktop.shutdown()
         self.assertFalse(window.isVisible())
@@ -324,7 +326,7 @@ class TestMainWindow(QtTestCase):
         self.assertEqual(guard.released, 1)
         self.assertEqual(desktop.log_controller.request_page("local", QueryFilter()), 0)
 
-    def test_overview_is_live_before_settings_and_after_legacy_dialog_destruction(self):
+    def test_overview_is_live_before_settings_and_after_window_close(self):
         desktop, bridge, _, _ = self.make_desktop()
         desktop.show_main_window()
         bridge.settings_bridge = Mock(wraps=bridge.settings_bridge)
@@ -333,13 +335,12 @@ class TestMainWindow(QtTestCase):
         self.pump(.03)
         self.assertEqual(desktop.overview_page.connection.title.text(), "Verbunden")
         bridge.settings_bridge.assert_not_called()
-        desktop.settings_panel.open_button.click()
-        old = desktop.settings_dialog
-        old.close()
-        old.deleteLater()
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        desktop.show_settings()
+        self.pump(.03)
+        desktop.main_window.close()
         self.assertIsNone(desktop.settings_dialog)
-        self.assertIsNone(desktop._settings_port)
+        self.assertIsNone(desktop.settings_page.lease.view)
+        desktop.show_main_window()
         bridge.snapshot_changed.emit(demo_runtime(InputPhase.SEGMENT_ACTIVE, generation=2))
         bridge.snapshot_changed.emit(demo_runtime(generation=1))  # queued stale state
         self.pump(.03)

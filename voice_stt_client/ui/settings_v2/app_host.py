@@ -1,30 +1,12 @@
-"""``SettingsHostPort`` over the existing V2DesktopApplication / V2CoreBridge.
-
-Only existing behaviour is used; no client file is modified. Where the
-application has no public completion hook yet, the port observes the
-existing signals (``command_completed``, ``history_received``,
-``audio_devices_received``) with queued connections made *after* the
-application's own slots, so the application has already adopted the result
-when the page reads it. The missing hooks are documented as integration
-diff proposals (evidence ``integration/hook_proposals.diff``):
-
-* ``apply_settings_candidate(candidate, policies)`` as a public alias of the
-  established ``_apply_settings`` on_apply callback plus the completion signal
-  ``settings_apply_completed(success, config, status)`` (today: observed via
-  ``command_completed('apply_runtime_config')``);
-* the result signal ``diagnostics_history_cleared(str)`` for
-  ``clear_diagnostics_history`` (today the text only goes to the legacy dialog).
-
-The port detects these hooks: once the application provides them they are
-used and the observation fallback is not connected.
-"""
+"""Qt-owned host port for the embedded V2 settings page."""
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Any, Callable, Optional, Sequence
+from typing import Sequence
 
-from PySide6.QtCore import QObject, Qt, QTimer
+from PySide6.QtCore import QObject, QTimer
 
+from voice_stt_client.core.reinsertion import ReinsertionStatus
 from voice_stt_client.core.settings_integration.host_port import (
     HostCapabilities, LocalApplyOutcome, MicrophoneTestOutcome,
 )
@@ -33,183 +15,166 @@ MIC_SECONDS = 3
 
 
 class V2ApplicationHostPort(QObject):
-    APPLY_HOOK, APPLY_SIGNAL, DIAGNOSTICS_SIGNAL = (
-        "apply_settings_candidate", "settings_apply_completed", "diagnostics_history_cleared")
-
     def __init__(self, app, parent: QObject | None = None):
         super().__init__(parent)
         self.app = app
         self.bridge = app.bridge
-        self._apply_done: Optional[Callable[[LocalApplyOutcome], None]] = None
-        self._command_done: dict[str, list[Callable[[Any], None]]] = {}
-        self._history_done: list[Callable] = []
-        self._devices_done: list[Callable] = []
-        self._diagnostics_done: list[Callable[[str], None]] = []
-        queued = Qt.ConnectionType.QueuedConnection
-        self.public_apply = callable(getattr(app, self.APPLY_HOOK, None)) and hasattr(app, self.APPLY_SIGNAL)
-        self.diagnostics_signal = hasattr(app, self.DIAGNOSTICS_SIGNAL)
-        if self.public_apply:
-            getattr(app, self.APPLY_SIGNAL).connect(self._on_apply_completed, queued)
-        if self.diagnostics_signal:
-            getattr(app, self.DIAGNOSTICS_SIGNAL).connect(self._on_diagnostics_cleared, queued)
-        missing = []
-        if not self.public_apply:
-            missing.append("public apply_settings_candidate + settings_apply_completed "
-                           "(observed via command_completed)")
-        if not self.diagnostics_signal:
-            missing.append("diagnostics_history_cleared result signal")
-        self.capabilities = HostCapabilities(diagnostics_status=self.diagnostics_signal, missing=tuple(missing))
-        self.bridge.command_completed.connect(self._on_command_completed, queued)
-        self.bridge.history_received.connect(self._on_history, queued)
-        self.bridge.audio_devices_received.connect(self._on_devices, queued)
+        self.capabilities = HostCapabilities(diagnostics_status=True)
+        self._apply_done = None
+        self._diagnostics_done = None
+        self._devices_pending = self._history_pending = False
+        self._mic_finish = None
+        self._mic_timer = QTimer(self)
+        self._mic_timer.setSingleShot(True)
+        self._mic_timer.timeout.connect(self._finish_microphone_test)
+        app.settings_apply_completed.connect(self._on_apply_completed)
+        app.diagnostics_history_cleared.connect(self._on_diagnostics_cleared)
 
-    # -- configuration -------------------------------------------------------------
     def current_config(self):
         return deepcopy(self.app.config)
 
     def apply_local(self, candidate, policies, done) -> bool:
-        if self._apply_done is not None:
-            self.app.last_apply_error = "Eine Änderung wird noch angewendet."
-            return False
-        if self.public_apply:
-            started = getattr(self.app, self.APPLY_HOOK)(candidate, policies)
-        else:
-            # Established on_apply callback of the local settings dialog (until the hook exists).
-            started = self.app._apply_settings(candidate, policies)
-        if not started:
+        if self._apply_done is not None or not self.app.apply_settings_candidate(candidate, policies):
             return False
         self._apply_done = done
         return True
 
     def last_apply_error(self) -> str:
-        return str(getattr(self.app, "last_apply_error", "") or "")
+        return self.app.last_apply_error
 
     def settings_bridge(self, parent=None):
         return self.bridge.settings_bridge(parent)
 
-    # -- AP-04A ------------------------------------------------------------------------
     def server_switch_context(self):
         return self.bridge.server_switch_context()
 
     def test_server_candidate(self, base_url, route, done) -> bool:
-        if not self.bridge.test_server_candidate(base_url, route):
-            return False
-        self._command_done.setdefault("test_server_candidate", []).append(done)
-        return True
+        return self.bridge.test_server_candidate(base_url, route, done=done)
 
     def switch_server(self, base_url, route, *, context, choice, drain_choice, done) -> bool:
-        if not self.bridge.switch_server(base_url, route, context=context, choice=choice, drain_choice=drain_choice):
-            return False
-        self._command_done.setdefault("switch_server", []).append(done)
-        return True
+        return self.bridge.switch_server(base_url, route, context=context, choice=choice,
+                                         drain_choice=drain_choice, done=done)
 
     def reconnect_server(self, done) -> bool:
-        if not self.bridge.reconnect_server():
-            return False
-        self._command_done.setdefault("reconnect_server", []).append(done)
-        return True
+        return self.bridge.reconnect_server(done=done)
 
-    # -- devices / history / diagnostics ---------------------------------------------------
     def request_audio_devices(self, done) -> bool:
-        if not self.bridge.request_audio_devices():
+        if self._devices_pending:
             return False
-        self._devices_done.append(done)
+
+        def received(result):
+            self._devices_pending = False
+            if isinstance(result, tuple):
+                done(result)
+
+        self._devices_pending = True
+        if not self.bridge.request_audio_devices(done=received):
+            self._devices_pending = False
+            return False
         return True
 
     def microphone_test(self, device, sample_rate, done) -> bool:
+        def record(reply):
+            self._record_microphone(device, sample_rate, lambda outcome: (
+                None if reply.done() else reply.set_result(outcome)))
+
+        def completed(result):
+            if isinstance(result, MicrophoneTestOutcome):
+                done(result)
+            elif result.status == "microphone_busy":
+                done(MicrophoneTestOutcome(False, "Mikrofon wird vom Client verwendet. "
+                                           "Vor dem Test die Aufnahme über Stummschaltung stoppen."))
+            else:
+                done(MicrophoneTestOutcome(False, "Mikrofontest konnte nicht abgeschlossen werden."))
+
+        return self.bridge.microphone_test(record, done=completed)
+
+    def _record_microphone(self, device, sample_rate, done) -> None:
         try:
             import numpy as np
             import sounddevice as sd
-        except ImportError:
-            return False
-        try:
-            recording = sd.rec(int(MIC_SECONDS * sample_rate), samplerate=sample_rate, channels=1, dtype="int16",
-                               device=device)
-        except Exception as exc:  # noqa: BLE001 -- device errors are user information
-            QTimer.singleShot(0, lambda: done(MicrophoneTestOutcome(False, f"Mikrofontest konnte nicht starten: "
-                                                                         f"{type(exc).__name__}")))
-            return True
+            recording = sd.rec(int(MIC_SECONDS * sample_rate), samplerate=sample_rate, channels=1,
+                               dtype="int16", device=device)
+        except Exception as error:
+            result = MicrophoneTestOutcome(False, f"Mikrofontest konnte nicht starten: {type(error).__name__}")
+            QTimer.singleShot(0, self, lambda: done(result))
+            return
 
-        def finish() -> None:
+        def finish(cancelled):
             try:
                 sd.stop()
-                values = recording[:, 0].astype(np.float64)
-                rms = float(np.sqrt(np.mean(values * values)))
-                peak = float(np.max(np.abs(values)) / 32767 * 100)
-                done(MicrophoneTestOutcome(True, f"RMS {rms:.1f}, Peak {peak:.2f} %", rms, peak))
-            except Exception as exc:  # noqa: BLE001
-                done(MicrophoneTestOutcome(False, f"Mikrofontest fehlgeschlagen: {type(exc).__name__}"))
+                if cancelled:
+                    outcome = MicrophoneTestOutcome(False, "Mikrofontest wurde beendet.")
+                else:
+                    values = recording[:, 0].astype(np.float64)
+                    rms = float(np.sqrt(np.mean(values * values)))
+                    peak = float(np.max(np.abs(values)) / 32768 * 100)
+                    outcome = MicrophoneTestOutcome(True, f"RMS {rms:.1f}, Peak {peak:.2f} %", rms, peak)
+            except Exception as error:
+                outcome = MicrophoneTestOutcome(False, f"Mikrofontest fehlgeschlagen: {type(error).__name__}")
+            done(outcome)
 
-        QTimer.singleShot(MIC_SECONDS * 1000, finish)
-        return True
+        self._mic_finish = finish
+        self._mic_timer.start(MIC_SECONDS * 1000)
+
+    def _finish_microphone_test(self, cancelled=False) -> None:
+        self._mic_timer.stop()
+        finish, self._mic_finish = self._mic_finish, None
+        if finish is not None:
+            finish(cancelled)
 
     def reconnect_led_device(self) -> bool:
-        self.app.reconnect_device()
-        return True
+        return self.app.reconnect_device()
 
     def request_history(self, limit, done) -> bool:
-        if not self.bridge.request_history(limit):
+        if self._history_pending:
             return False
-        self._history_done.append(done)
+
+        def received(result):
+            self._history_pending = False
+            done(result if isinstance(result, tuple) else None)
+
+        self._history_pending = True
+        if not self.bridge.request_history(limit, done=received):
+            self._history_pending = False
+            return False
         return True
 
-    def reinsert_history_entry(self, entry_id) -> bool:
-        return bool(self.bridge.reinsert_entry(entry_id))
+    def reinsert_history_entry(self, entry_id, done) -> bool:
+        return self.bridge.reinsert_entry(entry_id, done=lambda result: done(
+            getattr(result, "status", None) == ReinsertionStatus.QUEUED))
 
-    def delete_history_entry(self, entry_id) -> bool:
-        return bool(self.bridge.delete_history_entry(entry_id))
+    def delete_history_entry(self, entry_id, done) -> bool:
+        return self.bridge.delete_history_entry(entry_id, done=lambda result: done(result is True))
 
-    def clear_history(self) -> bool:
-        return bool(self.bridge.clear_history())
+    def clear_history(self, done) -> bool:
+        return self.bridge.clear_history(done=lambda result: done(result if type(result) is int else None))
 
     def clear_diagnostics(self, done) -> bool:
-        if self.diagnostics_signal:
-            self._diagnostics_done.append(done)
-            self.app.clear_diagnostics_history()
-            return True
-        self.app.clear_diagnostics_history()
-        done("Löschen der Diagnosehistorie ausgeführt; die Ergebnisanzahl meldet die Anwendung derzeit nur "
-             "an den bisherigen Dialog (Hook-Vorschlag).")
+        if self._diagnostics_done is not None:
+            return False
+        if not self.app.clear_diagnostics_history():
+            return False
+        self._diagnostics_done = done
         return True
 
-    def hotkey_suggestion(self, excluded: Sequence[str]) -> Optional[str]:
+    def hotkey_suggestion(self, excluded: Sequence[str]) -> str | None:
         from voice_stt_client.ui.hotkeys import find_available_hotkey
         try:
             return find_available_hotkey(set(excluded))
         except OSError:
             return None
 
-    # -- observed results (queued, after the application's own slots) -----------------------
     def _on_apply_completed(self, success, config, status) -> None:
-        if self._apply_done is None:
-            return
         done, self._apply_done = self._apply_done, None
-        done(LocalApplyOutcome(bool(success), str(status), deepcopy(config) if success else None,
-                               "" if success else self.last_apply_error()))
+        if done is not None:
+            done(LocalApplyOutcome(success, status, config, self.last_apply_error() if not success else ""))
 
-    def _on_diagnostics_cleared(self, text) -> None:
-        callbacks, self._diagnostics_done = self._diagnostics_done, []
-        for done in callbacks:
-            done(str(text))
+    def _on_diagnostics_cleared(self, ok, text) -> None:
+        done, self._diagnostics_done = self._diagnostics_done, None
+        if done is not None:
+            done(ok, text)
 
-    def _on_command_completed(self, name, result) -> None:
-        if name == "apply_runtime_config" and self._apply_done is not None and not self.public_apply:
-            done, self._apply_done = self._apply_done, None
-            success = bool(getattr(result, "success", False))
-            done(LocalApplyOutcome(success, str(getattr(result, "status", "unknown")),
-                                   deepcopy(self.app.config) if success else None,
-                                   "" if success else self.last_apply_error()))
-            return
-        callbacks = self._command_done.get(name)
-        if callbacks:
-            callbacks.pop(0)(result)
-
-    def _on_history(self, entries) -> None:
-        callbacks, self._history_done = self._history_done, []
-        for done in callbacks:
-            done(entries)
-
-    def _on_devices(self, devices) -> None:
-        callbacks, self._devices_done = self._devices_done, []
-        for done in callbacks:
-            done(devices)
+    def shutdown(self) -> None:
+        self._finish_microphone_test(cancelled=True)
+        self._apply_done = self._diagnostics_done = None

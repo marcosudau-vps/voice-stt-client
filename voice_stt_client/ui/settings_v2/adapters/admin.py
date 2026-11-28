@@ -72,6 +72,7 @@ class AdminAdapter(PageAdapter):
         with self.lock:
             self._granted = False
             self._view = None
+        self.emit(PermissionChanged(SCOPE, False, message("admin_check_required")))
 
     def view(self):
         with self.lock:
@@ -165,13 +166,25 @@ class AdminAdapter(PageAdapter):
         # The key lives only in this job's closure until the verify request
         # has handed it to the existing SettingsUISession (never stored here).
         job_key = None if saved else key
+        stamp = self._context_stamp()
+        if stamp is None:
+            return AuthResult(False, message("lease_unavailable"))
 
         def start(completion) -> None:
+            if stamp != self._context_stamp():
+                completion.resolve(AuthResult(False, message("connection_changed")))
+                return
             self._start_verify(completion, job_key, saved, remember)
 
         future = self.coordinator.submit("admin.verify", start)
         return chain(future, lambda result: result,
                      lambda error: AuthResult(False, message(getattr(error, "code", "settings_operation_failed"))))
+
+    def _context_stamp(self):
+        view = self.lease.view
+        if view is None:
+            return None
+        return self.lease.revision, view.origin, view.context.generation, view.context.session_id
 
     def revoke(self, scope):
         if scope != SCOPE:
@@ -231,17 +244,34 @@ class AdminAdapter(PageAdapter):
         if less_than_conflict(v.schema, bundle):
             return rejected(changes, message("cross_field_conflict"), report=self.current)
         keys = [c.key for c in changes]
-        return self.submit("admin.patch_server", keys, lambda completion: self._start_patch(completion, patch, keys))
+        stamp = self._context_stamp()
+        return self.submit("admin.patch_server", keys, lambda completion: self._start_patch(
+            completion, patch, tuple(changes), stamp, v.settings.server_revision, v.settings.catalog_revision))
 
     def invoke(self, action, params):
         if action != "delete_credential":
             return super().invoke(action, params)
-        future = self.coordinator.submit("admin.delete_credential", self._start_delete)
+        stamp = self._context_stamp()
+
+        def start(completion):
+            if stamp is None or stamp != self._context_stamp():
+                completion.resolve(ActionResult(False, message("connection_changed")))
+            else:
+                self._start_delete(completion)
+
+        future = self.coordinator.submit("admin.delete_credential", start)
         return chain(future, lambda result: result)
 
     # -- GUI thread (jobs) --------------------------------------------------------------------
     def _start_verify(self, completion, key, saved: bool, remember: bool) -> None:
+        stamp = self._context_stamp()
+        self._granted = False
+        self.emit(PermissionChanged(SCOPE, False, message("admin_check_required")))
+
         def verified(reply) -> None:
+            if stamp != self._context_stamp():
+                completion.resolve(AuthResult(False, message("connection_changed")))
+                return
             view = reply.view
             if view is not None:
                 self.take_view(view)
@@ -256,6 +286,9 @@ class AdminAdapter(PageAdapter):
                 completion.resolve(AuthResult(False, message(reply.error or "admin_check_required")))
 
         def loaded(reply) -> None:
+            if stamp != self._context_stamp():
+                completion.resolve(AuthResult(False, message("connection_changed")))
+                return
             if reply.view is not None:
                 self.take_view(reply.view)
             if reply.error is not None:
@@ -274,7 +307,15 @@ class AdminAdapter(PageAdapter):
         if not started:
             completion.resolve(AuthResult(False, message("lease_unavailable")))
 
-    def _start_patch(self, completion, patch: dict, keys) -> None:
+    def _start_patch(self, completion, patch: dict, changes, stamp, revision, catalog_revision) -> None:
+        keys = [change.key for change in changes]
+        view = self.lease.view
+        if (view is None or stamp != self._context_stamp() or not self._granted
+                or not view.admin_verified or view.settings.server_revision != revision
+                or view.settings.catalog_revision != catalog_revision or self.check_revisions(changes)):
+            completion.resolve(rejected(changes, message("stale_revision"), WriteStatus.CONFLICT, self.current))
+            return
+
         def done(reply) -> None:
             view = reply.view
             if view is not None:
@@ -289,7 +330,8 @@ class AdminAdapter(PageAdapter):
                 self.emit(PermissionChanged(SCOPE, False, message(code)))
             completion.resolve([WriteResult(key, status_of(code), message(code), self.current(key)) for key in keys])
 
-        if not self.lease.send("patch_server", {"changes": dict(patch)}, done):
+        if not self.lease.send("patch_server", {"changes": dict(patch), "expected_revision": revision,
+                                                "expected_context": view.context}, done):
             completion.resolve([WriteResult(key, WriteStatus.FAILED, message("lease_unavailable"), self.current(key))
                                 for key in keys])
 

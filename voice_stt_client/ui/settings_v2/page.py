@@ -53,23 +53,38 @@ class _HistoryServices:
         self._page = page
         self.history_entries = None
         self.history_listeners: list[Callable] = []
+        self._reading = self._reload_pending = False
 
     def refresh_history(self) -> bool:
-        return self._page.host.request_history(HISTORY_LIMIT, self._received)
+        if self._reading:
+            self._reload_pending = True
+            return True
+        self._reading = True
+        if not self._page.host.request_history(HISTORY_LIMIT, self._received):
+            self._reading = False
+            return False
+        return True
 
     def _received(self, entries) -> None:
-        self.history_entries = list(entries)
-        for listener in list(self.history_listeners):
-            listener(self.history_entries)
-
-    def reinsert(self, entry_id: str) -> bool:
-        return self._page.host.reinsert_history_entry(entry_id)
-
-    def delete(self, entry_id: str) -> bool:
-        ok = self._page.host.delete_history_entry(entry_id)
-        if ok:
+        self._reading = False
+        if entries is not None:
+            self.history_entries = list(entries)
+        for listener in self.history_listeners:
+            listener(entries)
+        if self._reload_pending:
+            self._reload_pending = False
             self.refresh_history()
-        return ok
+
+    def reinsert(self, entry_id: str, done: Callable) -> bool:
+        return self._page.host.reinsert_history_entry(entry_id, done)
+
+    def delete(self, entry_id: str, done: Callable) -> bool:
+        def completed(ok):
+            done(ok)
+            if ok:
+                self.refresh_history()
+
+        return self._page.host.delete_history_entry(entry_id, completed)
 
     def confirm(self, text: str) -> bool:
         return self._page.confirm(text)
@@ -89,7 +104,8 @@ class SettingsPage(QWidget):
         self.host = host
         self._confirm = confirm
         self._started = self._active = self._shut_down = False
-        self._origin: Optional[str] = None
+        self._runtime_context = None
+        self._view_context = None
         self._lefx_catalogue = None
         self._custom_configurator = configurator_factory
         self._sound_effect = None
@@ -158,17 +174,52 @@ class SettingsPage(QWidget):
         if not self._started:
             self._started = True
             self.session.start()
-            self.lease.open()
         else:
             self._refresh_config()
         self._active = True
         self.lease.start_polling()
+        self.lease.ensure_open()
         self.host.request_audio_devices(self.local.set_audio_devices)
         self.history.refresh_history()
 
     def deactivate(self) -> None:
         self._active = False
         self.lease.stop_polling()
+        self._stop_previews()
+
+    def suspend(self) -> None:
+        """End the window's lease, keeping the page reusable."""
+        self.deactivate()
+        self.coordinator.discard_queued()
+        cancel = getattr(self.decisions, "cancel", None)
+        if callable(cancel):
+            cancel()
+        self.lease.suspend()
+
+    def runtime_context_changed(self, endpoint, generation, session_id) -> None:
+        context = (endpoint, generation, session_id)
+        if context == self._runtime_context:
+            return
+        old, self._runtime_context = self._runtime_context, context
+        self.connection.runtime_context_changed(context)
+        if old is not None and self._started:
+            if old[0] != endpoint:
+                self._discard_server_drafts()
+            self._stop_previews()
+            self.lease.context_changed(generation, session_id)
+        if self._active:
+            self.lease.ensure_open()
+
+    def _stop_previews(self) -> None:
+        from dynamic_settings.standalone.sound_selection_widget import SoundSelectionWidget
+        from lefx.config_widget.preview import PreviewPanel
+
+        if self._sound_effect is not None:
+            self._sound_effect.stop()
+        for editor in self.findChildren(SoundSelectionWidget):
+            editor.stop()
+        for preview in self.findChildren(PreviewPanel):
+            preview.stop()
 
     @property
     def active(self) -> bool:
@@ -191,7 +242,7 @@ class SettingsPage(QWidget):
         if self._shut_down:
             return
         self._shut_down = True
-        self._active = False
+        self.deactivate()
         cancel = getattr(self.decisions, "cancel", None)
         if callable(cancel):
             cancel()
@@ -211,8 +262,10 @@ class SettingsPage(QWidget):
         if self._shut_down:
             return
         self._refresh_config()
-        self.lease.request("load", name="page.reload")
-        self.session.reload()
+        if self.lease.available:
+            self.lease.request("load", name="page.reload")
+        else:
+            self.lease.ensure_open()
 
     def apply(self):
         return self.panel.apply()
@@ -233,17 +286,32 @@ class SettingsPage(QWidget):
             self.dirty_changed.emit(dirty)
 
     def _on_view(self, view) -> None:
-        if self._origin is not None and view.origin != self._origin:
-            self.admin.context_changed()
-            for adapter in (self.profile, self.admin):
-                adapter.emit(ContextChanged("Server gewechselt"))
-        self._origin = view.origin
+        context = (view.origin, view.context.generation, view.context.session_id)
+        if self._view_context is not None and context != self._view_context:
+            if self._view_context[0] != view.origin:
+                self._discard_server_drafts()
+            self._invalidate_server_context("Serververbindung geändert")
+        self._view_context = context
         self.profile.take_view(view)
         self.admin.take_view(view)
+
+    def _discard_server_drafts(self) -> None:
+        for element in self.session.drafts():
+            if element.bind.adapter in {"admin", "profile"}:
+                self.session.discard(element.id)
+
+    def _invalidate_server_context(self, reason: str) -> None:
+        self.admin.context_changed()
+        self.profile.context_changed()
+        for adapter in (self.profile, self.admin):
+            adapter.emit(ContextChanged(reason))
 
     def _lease_availability(self, available: bool, reason: str) -> None:
         from voice_stt_client.core.settings_integration.outcomes import message
         text = message(reason or "lease_unavailable")
+        if not available and self._view_context is not None:
+            self._view_context = None
+            self._invalidate_server_context(text)
         for adapter in (self.profile, self.admin):
             adapter.emit(StatusChanged("online" if available else "offline", "" if available else text))
             if not available and adapter.view() is None:
@@ -255,7 +323,8 @@ class SettingsPage(QWidget):
         if self._shut_down:
             return
         self._refresh_config()
-        self.lease.rebuild()
+        if self._active:
+            self.lease.ensure_open()
 
     def _refresh_config(self) -> None:
         if self._shut_down:
@@ -269,9 +338,11 @@ class SettingsPage(QWidget):
             adapter.refresh(config)
 
     def _switched(self, result) -> None:
+        self._discard_server_drafts()
         self._refresh_config()
         # The settings lease is bound to the old origin: open a fresh one.
-        self.lease.rebuild()
+        if self._active:
+            self.lease.ensure_open()
 
     def _decide(self, context, callback) -> None:
         self.decisions(context, callback)
@@ -325,10 +396,14 @@ class SettingsPage(QWidget):
                 element.options.update(options)
 
     def preview_cue(self, cue: str, volume: float) -> str:
-        """Explicit preview of the file currently configured for ``cue``."""
+        """Preview the selected cue, including a file still in the draft."""
         try:
-            config = self.host.current_config()
-            stored = get_config_value(config, "feedback." + CUE_CONFIG_FIELDS[SoundCueId(cue)])
+            from dynamic_settings import UNSET
+            cue_id = SoundCueId(cue)
+            element = self.session.element(f"feedback.cue.{cue_id.value}")
+            stored = self.session.state(element).display
+            if stored is UNSET:
+                stored = get_config_value(self.host.current_config(), "feedback." + CUE_CONFIG_FIELDS[cue_id])
             if not stored:
                 return "Für diesen Cue ist keine Datei gesetzt."
             path = Path(resolve_sound_value(stored))

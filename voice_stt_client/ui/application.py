@@ -68,6 +68,7 @@ class DesktopApplication(QObject):
     """Own all Qt-side AP06 components in the QApplication thread."""
 
     device_mute_changed = Signal(bool)
+    diagnostics_history_cleared = Signal(bool, str)
     """The device's mute line moved. Emitted from the LED worker, handled here.
 
     A signal rather than a direct call because the reading happens on the worker
@@ -139,7 +140,7 @@ class DesktopApplication(QObject):
             on_reinsert_last=self.bridge.reinsert_last,
             on_reinsert_entry=self.bridge.reinsert_entry,
             on_request_history=lambda: self.bridge.request_history(10),
-            on_quit=self.application.quit,
+            on_quit=self.request_quit,
             on_settings=self._show_settings_from_tray,
             on_switch_led_sink=self.switch_led_sink,
             on_toggle_mute=self.set_microphone_muted,
@@ -306,12 +307,13 @@ class DesktopApplication(QObject):
             logger.debug("could not follow the mute on the ring", exc_info=True)
         self.tray.set_muted(muted, on_device=True)
 
-    def reconnect_device(self) -> None:
+    def reconnect_device(self) -> bool:
         """Drop the USB connection and build it again, now."""
         self.tray.notify("ReSpeaker", "Verbindung wird neu aufgebaut …")
-        self._replace_led_feedback(self.config, self.config.led)
+        restarted = self._replace_led_feedback(self.config, self.config.led)
         if self._simulation_offer_possible():
             self.tray.offer_led_simulation(False)
+        return restarted
 
     def reconnect_server(self) -> None:
         self.tray.notify("Server", "Verbindung wird neu aufgebaut …")
@@ -418,6 +420,9 @@ class DesktopApplication(QObject):
 
     # -- log view and diagnostics history (OBS-050) ------------------------
 
+    def request_quit(self) -> None:
+        self.application.quit()
+
     def _show_settings_from_tray(self) -> None:
         self.show_settings()
 
@@ -466,6 +471,7 @@ class DesktopApplication(QObject):
                 self._local_dialog.set_logging_status(
                     "Keine Diagnosequelle verfügbar."
                 )
+            self.diagnostics_history_cleared.emit(False, "Keine Diagnosequelle verfügbar.")
             return
         # No structured record is emitted for this action. §12 is "die
         # verbindliche Liste" of V1 observation hooks and does not contain a
@@ -480,6 +486,10 @@ class DesktopApplication(QObject):
             message = f"Löschen fehlgeschlagen: {exc}"
         if self._local_dialog is not None:
             self._local_dialog.set_logging_status(message)
+        self.diagnostics_history_cleared.emit(
+            not message.startswith("Löschen fehlgeschlagen"),
+            message if not message.startswith("Löschen fehlgeschlagen") else "Löschen fehlgeschlagen (Details im Log)."
+        )
         if self.log_window is not None and self.log_window.isVisible():
             self.log_window.page.reload()
 
@@ -509,7 +519,7 @@ class DesktopApplication(QObject):
         )
 
 
-    def _replace_led_feedback(self, candidate: AppConfig, old_led_config) -> None:
+    def _replace_led_feedback(self, candidate: AppConfig, old_led_config) -> bool:
         """Swap the LED output for the new settings, or keep what already works.
 
         Only a configuration that survives the catalogue check may replace one
@@ -523,7 +533,7 @@ class DesktopApplication(QObject):
                 "LED output did not stop in time; it keeps running on the "
                 "previous settings."
             )
-            return
+            return False
         try:
             replacement = LedFeedback(
                 candidate.led,
@@ -546,9 +556,10 @@ class DesktopApplication(QObject):
                 self.led_feedback.watch_device_mute()
             except Exception:
                 logger.exception("The previous LED configuration is gone too.")
-            return
+            return False
         self.led_feedback = replacement
         self.led_feedback.watch_device_mute()
+        return True
 
 
     def _on_fatal_error(self, message: str) -> None:

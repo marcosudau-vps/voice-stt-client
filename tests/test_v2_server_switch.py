@@ -948,8 +948,9 @@ class QtBridge(unittest.TestCase):
     def test_bridge_probe_switch_persist_and_later_applies_keep_new_server(self):
         if self._child_done: return
         self.desktop.show_settings()
-        self.wait(lambda: self.desktop.settings_dialog._view is not None)
-        old_lease = self.desktop._settings_port._session
+        lease = self.desktop.settings_page.lease
+        self.wait(lambda: lease.view is not None)
+        old_lease = lease._bridge._session
         self.assertTrue(self.bridge.test_server_candidate('wss://b.voice-stt.test:8443'))
         probe = self.result('test_server_candidate')
         self.assertEqual((probe.success, probe.status, probe.identity['serverCommit']), (True, 'ready', 'commit-b'))
@@ -968,10 +969,11 @@ class QtBridge(unittest.TestCase):
         self.assertEqual(AppConfig.load(path).server.url, URL_B)
         self.assertIsNone(self.desktop._profile_transaction)
         # The open settings view received a fresh lease bound to B.
-        self.wait(lambda: self.desktop._settings_port._session is not None
-                  and self.desktop._settings_port._session is not old_lease)
+        self.wait(lambda: lease.view is not None and lease.view.origin == ORIGIN_B)
+        self.assertIsNot(lease._bridge._session, old_lease)
         self.assertFalse(old_lease.active)
-        self.assertEqual(self.desktop._settings_port._session.origin, ORIGIN_B)
+        self.assertEqual(lease._bridge._session.origin, ORIGIN_B)
+        self.assertIsNone(self.desktop.settings_dialog)
         # A later local apply and a profile apply keep B (no stale revert).
         candidate = deepcopy(self.desktop.config)
         candidate.overlay.enabled = not candidate.overlay.enabled

@@ -57,7 +57,7 @@ SWITCH_TEXT = {
     "core_unavailable": message("core_unavailable"),
 }
 # End states whose effect cannot be stated safely without reading back.
-UNCLEAR_SWITCH = {"rollback_failed", "cancelled"}
+UNCLEAR_SWITCH = {"rollback_failed", "cancelled", "outcome_unknown"}
 
 
 def candidate_url(value: Any) -> tuple[str, str]:
@@ -76,8 +76,13 @@ class ConnectionAdapter(PageAdapter):
     def __init__(self, coordinator, host, *, decide: Callable, on_switched: Optional[Callable[[Any], None]] = None):
         super().__init__("connection", coordinator)
         self.host = host
+        self._runtime_context = None
         self.decide = decide
         self.on_switched = on_switched
+
+    def runtime_context_changed(self, context):
+        with self.lock:
+            self._runtime_context = context
 
     def refresh(self, config, *, emit: bool = True) -> None:
         self.publish([self.make_report("target", effective=split_server_url(config.server.url))], emit=emit)
@@ -96,8 +101,18 @@ class ConnectionAdapter(PageAdapter):
             base, route = candidate_url(params.get("value"))
         except ValueError as error:
             return ActionResult(False, str(error) or "Ungültige Serveradresse.")
-        start = self._start_test if action == "test" else self._start_switch
-        future = self.coordinator.submit(f"connection.{action}", lambda completion: start(completion, base, route))
+        with self.lock:
+            expected = self._runtime_context
+
+        def start(completion):
+            if action == "test":
+                self._start_test(completion, base, route)
+            elif expected != self._runtime_context:
+                completion.resolve(ActionResult(False, message("apply_context_changed")))
+            else:
+                self._start_switch(completion, base, route)
+
+        future = self.coordinator.submit(f"connection.{action}", start)
         return chain(future, lambda result: result)
 
     # -- GUI thread (jobs) ---------------------------------------------------------------
@@ -120,6 +135,8 @@ class ConnectionAdapter(PageAdapter):
             return
 
         def run(plan) -> None:
+            if not completion.active:
+                return
             if plan is None:
                 completion.resolve(ActionResult(False, message("decision_cancelled")))
                 return

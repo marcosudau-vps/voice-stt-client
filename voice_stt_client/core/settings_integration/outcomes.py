@@ -42,7 +42,7 @@ _FAILED = {"dialog_closed", "core_unavailable", "settings_busy", "server_switch_
            "credential_store_unavailable", "lease_unavailable", "coordinator_closed", "not_connected"}
 _UNKNOWN = {"http_outcome_unknown", "server_patch_not_confirmed", "settings_not_confirmed",
             "settings_operation_failed", "connection_changed", "server_persistence_failed",
-            "settings_snapshot_timeout", "timeout", "invalid_server_patch_response"}
+            "settings_snapshot_timeout", "timeout", "invalid_server_patch_response", "outcome_unknown"}
 
 MESSAGES = {
     "admin_key_required": "Bitte einen Admin-Key eingeben oder den gespeicherten Key laden.",
@@ -84,6 +84,9 @@ MESSAGES = {
     "settings_busy": "Eine andere Einstellungsänderung läuft noch. Bitte erneut versuchen.",
     "server_switch_in_progress": "Ein Serverwechsel läuft. Bitte danach erneut versuchen.",
     "core_unavailable": "Der Client-Kern ist nicht verfügbar.",
+    "applied_led_restart_failed": "Gespeichert. Die LED-Ausgabe konnte nicht neu initialisiert werden.",
+    "outcome_unknown": "Der Ausgang konnte nicht bestätigt werden. Einstellungen vor einer erneuten Änderung prüfen.",
+    "apply_choice_required": "Ein Diktat oder dessen Ergebnis steht noch aus. Verbindung anschließend erneut herstellen.",
     "dialog_closed": "Die Einstellungssitzung wurde beendet.",
     "lease_unavailable": "Keine Einstellungssitzung verfügbar (Kern nicht bereit).",
     "coordinator_closed": "Die Einstellungsseite wurde geschlossen; nichts übermittelt.",

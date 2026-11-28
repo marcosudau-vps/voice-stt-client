@@ -98,6 +98,10 @@ class ProfileAdapter(PageAdapter):
                 self.emit(ChoicesChanged("wakewords"))
         self.publish(self._reports(view), emit=emit)
 
+    def context_changed(self) -> None:
+        with self.lock:
+            self._view = None
+
     def view(self):
         with self.lock:
             return self._view
@@ -256,7 +260,9 @@ class ProfileAdapter(PageAdapter):
         except _Rejected as rejection:
             return rejected(changes, rejection.text, report=self.current)
         keys = [c.key for c in changes]
-        return self.submit("profile.apply", keys, lambda completion: self._start_apply(completion, profile, repairs, keys))
+        lease_revision = self.lease.revision
+        return self.submit("profile.apply", keys, lambda completion: self._start_apply(
+            completion, profile, repairs, tuple(changes), v, lease_revision))
 
     def candidate(self, v, values: Mapping[str, Any]):
         """(profile dict, repair fields) or _Rejected -- the shared candidate."""
@@ -317,10 +323,22 @@ class ProfileAdapter(PageAdapter):
         return profile, repairs
 
     # -- GUI thread (job) -------------------------------------------------------------------
-    def _start_apply(self, completion, profile, repairs, keys) -> None:
-        v = self.lease.view
+    def _start_apply(self, completion, profile, repairs, changes, expected, lease_revision) -> None:
+        keys = [change.key for change in changes]
+
+        def current():
+            v = self.lease.view
+            if (v is None or self.lease.revision != lease_revision
+                    or (v.origin, v.context.generation, v.context.session_id) != (
+                        expected.origin, expected.context.generation, expected.context.session_id)
+                    or v.profile != expected.profile or v.settings.session_revision != expected.settings.session_revision
+                    or v.settings.catalog_revision != expected.settings.catalog_revision or self.check_revisions(changes)):
+                completion.resolve(rejected_keys(keys, message("stale_revision"), WriteStatus.CONFLICT, self.current))
+                return None
+            return v
+
+        v = current()
         if v is None:
-            completion.resolve(rejected_keys(keys, message("lease_unavailable"), WriteStatus.FAILED, self.current))
             return
         context = v.context
         old = v.profile
@@ -334,8 +352,12 @@ class ProfileAdapter(PageAdapter):
                 completion.resolve(rejected_keys(keys, message("decision_cancelled"), WriteStatus.REJECTED,
                                                  self.current))
                 return
+            if not completion.active or current() is None:
+                return
             choice, drain = plan
-            payload = dict(profile=profile, context=context, choice=choice, drain_choice=drain, repair_fields=repairs)
+            payload = dict(profile=profile, context=context, choice=choice, drain_choice=drain, repair_fields=repairs,
+                           expected_profile=expected.profile, expected_session_revision=expected.settings.session_revision,
+                           expected_catalog_revision=expected.settings.catalog_revision)
             if not self.lease.send("apply_profile", payload, lambda reply: completion.resolve(
                     self._results(reply, profile, keys))):
                 completion.resolve(rejected_keys(keys, message("lease_unavailable"), WriteStatus.FAILED, self.current))

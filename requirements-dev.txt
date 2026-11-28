@@ -5,7 +5,7 @@ twine>=5.0,<7.0
 # Der Simulator ist ein Diagnosewerkzeug: er macht den LED-Weg ohne Hardware
 # pruefbar. Er gehoert nicht ins Release -- voice-stt-client.spec schliesst ihn
 # ausdruecklich aus, damit er nicht ueber diese Datei doch in den Build rutscht.
-led-controller-version-3-device-simulated-respeaker==3.0.3
+led-controller-version-3-device-simulated-respeaker==3.0.5
 # Beide Testlaeufer funktionieren und ergeben dasselbe: die CI faehrt unittest,
 # viele Arbeitsplaetze und IDEs faehren pytest. Damit das so bleibt, muss ein
 # Skript, das kein Unittest ist, manual_test_* heissen -- unittest ignoriert es

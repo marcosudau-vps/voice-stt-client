@@ -1,10 +1,10 @@
-"""AP-04C_02A: settings page on the real V2DesktopApplication / V2CoreBridge.
+"""The real V2 main window and settings page with isolated I/O boundaries.
 
 The production composition of AP-04A tests (``tests.test_v2_server_switch``)
 is reused unchanged: V2Runtime with transport, mirror, settings, media,
 controls and results; only network, audio device, Win32 injection and the
 credential vault are fakes. The page talks to the application exclusively
-through ``V2ApplicationHostPort`` (no MainWindow, no private dialogs).
+through ``V2ApplicationHostPort`` in the production MainWindow.
 Every case runs in its own offscreen child process; files live in a temp
 folder, the real Windows Credential Manager is never touched.
 """
@@ -18,39 +18,8 @@ from unittest.mock import patch
 from tests.test_settings_integration_support import IN_CHILD, ChildQtCase, accept_decision
 
 
-def proposed_hooks_application():
-    """V2DesktopApplication plus exactly the hooks of integration/hook_proposals.diff."""
-    from copy import deepcopy as copy
-    from PySide6.QtCore import Signal
-    from voice_stt_client.core.controller import CommandResult
-    from voice_stt_client.ui.v2_application import V2DesktopApplication
-
-    class ProposedHooksApplication(V2DesktopApplication):
-        settings_apply_completed = Signal(bool, object, str)
-        diagnostics_history_cleared = Signal(str)
-        hook_calls = []
-
-        def apply_settings_candidate(self, candidate, policies):
-            self.hook_calls.append("apply_settings_candidate")
-            return self._apply_settings(candidate, policies)
-
-        def _complete_settings_apply(self, result):
-            pending = self._pending_config is not None
-            super()._complete_settings_apply(result)
-            if pending:
-                success = isinstance(result, CommandResult) and result.success
-                self.settings_apply_completed.emit(success, copy(self.config) if success else None,
-                                                   str(getattr(result, "status", "unknown_error")))
-
-        def clear_diagnostics_history(self):
-            super().clear_diagnostics_history()
-            self.diagnostics_history_cleared.emit("3 Diagnoseeinträge gelöscht.")
-
-    return ProposedHooksApplication
-
-
 class AppHostCase(ChildQtCase):
-    hooked = False
+    open_before_start = False
 
     def setUp(self):
         if not IN_CHILD:
@@ -58,7 +27,7 @@ class AppHostCase(ChildQtCase):
         from dynamic_settings import Status, WriteStatus
         from voice_stt_client.core.credential_store import CredentialStore
         from voice_stt_client.core.v2_runtime import V2Runtime
-        from voice_stt_client.ui.settings_v2 import V2ApplicationHostPort, create_settings_page
+        from voice_stt_client.ui.settings_v2 import SettingsPage
         from voice_stt_client.ui.v2_application import V2DesktopApplication
         from voice_stt_client.ui.v2_core_bridge import V2CoreBridge
         from tests.test_text_injector import MockInjectionBackend
@@ -89,17 +58,25 @@ class AppHostCase(ChildQtCase):
             return self.runtime
 
         self.bridge = V2CoreBridge(config, runtime_factory=factory)
-        application_class = proposed_hooks_application() if self.hooked else V2DesktopApplication
-        self.desktop = application_class(self.qapp, config, FakeGuard(), bridge=self.bridge,
-                                            hotkey_backend=FakeHotkeyBackend(), led_feedback=FakeLedFeedback())
+        from tests.test_v2_main_window import FakeManager
+        self.manager = FakeManager()
+        self.desktop = V2DesktopApplication(self.qapp, config, FakeGuard(), bridge=self.bridge,
+                                            hotkey_backend=FakeHotkeyBackend(), led_feedback=FakeLedFeedback(),
+                                            observability_manager=self.manager)
+        self.host = self.desktop.settings_host
+        self.page = self.desktop.settings_page
+        self.assertIsInstance(self.page, SettingsPage)
+        self.assertFalse(self.page._started)
+        if self.open_before_start:
+            self.desktop.show_settings()
+            self.pump(lambda: self.page.coordinator.idle)
+            self.assertIsNone(self.page.lease.view)
         self.assertTrue(self.desktop.start())
         self.pump(lambda: self.desktop._runtime_ready and self.runtime.media._gate, timeout=15)
-        self.host = V2ApplicationHostPort(self.desktop)
         self.decisions = accept_decision()
-        self.page = create_settings_page(self.host, decision_provider=self.decisions, confirm=lambda text: True)
-        self.page.resize(1200, 860)
-        self.page.show()
-        self.page.activate()
+        self.page.decisions = self.decisions
+        self.page._confirm = lambda text: True
+        self.desktop.show_settings()
         self.session = self.page.session
         self.pump(lambda: self.page.lease.view is not None and self.page.coordinator.idle, timeout=15)
         self.settle(0.2)
@@ -107,9 +84,6 @@ class AppHostCase(ChildQtCase):
     def tearDown(self):
         if not IN_CHILD:
             return
-        self.page.shutdown()
-        self.page.deleteLater()
-        self.settle(0.05)
         self.desktop.shutdown()
         self.settle(0.1)
 
@@ -184,26 +158,123 @@ class AppHostTests(AppHostCase):
         self.assertEqual(self.session.state("session.activation.followupTimeoutMs").status, self.Status.CLEAN)
 
 
-class ProposedHookTests(AppHostCase):
-    """The port switches to the proposed public hooks as soon as they exist."""
-    hooked = True
+class ProductiveHooksTests(AppHostCase):
+    """Exercise the production hooks in their composed window."""
 
     def test_public_apply_hook_and_completion_signal_are_used(self):
         from voice_stt_client.core.config import AppConfig
-        self.assertTrue(self.host.public_apply)
         self.assertEqual(self.host.capabilities.missing, ())
         wanted = not self.desktop.config.overlay.enabled
         self.session.edit("local.overlay.enabled", wanted)
         report = self.submit()
         self.assertIs(report.results["local.overlay.enabled"].status, self.WriteStatus.APPLIED, report.summary())
-        self.assertEqual(self.desktop.hook_calls, ["apply_settings_candidate"])
         self.assertEqual(AppConfig.load(self.path()).overlay.enabled, wanted)
 
     def test_diagnostics_result_text_reaches_the_page(self):
         result = []
-        self.assertTrue(self.host.clear_diagnostics(result.append))
-        self.pump(lambda: result)
-        self.assertEqual(result, ["3 Diagnoseeinträge gelöscht."])
+        with patch.object(self.manager, "clear_history", return_value=3):
+            self.assertTrue(self.host.clear_diagnostics(lambda ok, text: result.append((ok, text))))
+            self.pump(lambda: result)
+        self.assertEqual(result, [(True, "3 Diagnoseeinträge gelöscht.")])
+
+    def test_microphone_error_arrives_via_timer_with_a_safe_message(self):
+        outcome = []
+        with patch("sounddevice.rec", side_effect=RuntimeError("private driver details")):
+            self.host._record_microphone(None, 16000, outcome.append)
+            self.assertEqual(outcome, [])
+            self.pump(lambda: outcome)
+        self.assertFalse(outcome[0].ok)
+        self.assertIn("RuntimeError", outcome[0].message)
+        self.assertNotIn("private driver details", outcome[0].message)
+
+    def test_microphone_does_not_start_during_production_capture(self):
+        outcome = []
+        with patch("sounddevice.rec") as record:
+            self.assertTrue(self.host.microphone_test(None, 16000, outcome.append))
+            self.pump(lambda: outcome)
+            record.assert_not_called()
+        self.assertFalse(outcome[0].ok)
+        self.assertIn("vom Client verwendet", outcome[0].message)
+
+    def test_close_confirmation_and_log_navigation(self):
+        from voice_stt_client.ui.main_window import MainPage
+        window = self.desktop.main_window
+        self.session.edit("local.overlay.opacity", 0.42)
+        self.assertTrue(self.page.is_dirty())
+        self.page._confirm = lambda text: False
+        self.page.logs_requested.emit()
+        self.assertEqual(window.current_page, MainPage.LOGS)
+        self.assertTrue(self.page.is_dirty())
+        self.assertTrue(self.desktop.log_page.isVisible())
+        window.close()
+        self.assertTrue(window.isVisible())
+        self.page._confirm = lambda text: True
+        old = self.page.lease._bridge._session
+        window.close()
+        self.assertFalse(window.isVisible())
+        self.assertFalse(old.active)
+        self.assertTrue(self.bridge.is_running)
+        self.desktop.tray.settings_action.trigger()
+        self.pump(lambda: self.page.lease.available)
+        self.assertIs(self.desktop.settings_page, self.page)
+        self.assertFalse(self.page.is_dirty())
+        self.assertIsNot(old, self.page.lease._bridge._session)
+        self.assertIsNone(self.desktop.settings_dialog)
+        self.assertIsNone(self.desktop.log_window)
+
+    def test_sound_change_does_not_restart_led_or_network(self):
+        with patch.object(self.desktop, "_replace_led_feedback") as led, \
+                patch.object(self.runtime.logs, "update_config", wraps=self.runtime.logs.update_config) as network:
+            wanted = not self.desktop.config.feedback.sounds_enabled
+            self.session.edit("feedback.sounds_enabled", wanted)
+            report = self.submit()
+            self.assertTrue(report.ok, report.summary())
+            self.assertEqual(self.desktop.config.feedback.sounds_enabled, wanted)
+            led.assert_not_called()
+            network.assert_not_called()
+
+    def test_queued_profile_is_rejected_when_the_connection_context_changes(self):
+        from dynamic_settings import WriteRequest
+        from tests.test_v2_server_switch import URL_B
+
+        hold = []
+        self.page.coordinator.submit("test.wait", hold.append)
+        self.pump(lambda: hold)
+        adapter = self.page.profile
+        key = "control.secondary_key"
+        original = self.runtime.settings.profile.controls["secondary_key"]
+        revision = adapter.revision(key)
+        self.assertIsNotNone(revision)
+        queued = adapter.write([WriteRequest(key, "Ctrl+Shift+F11", revision)])
+        view = self.page.lease.view
+        with patch.object(self.page.lease, "send", wraps=self.page.lease.send) as send:
+            self.page.runtime_context_changed(URL_B, view.context.generation + 1, "new-connection")
+            hold[0].resolve()
+            self.pump(queued.done)
+            self.assertFalse(any(args[0] == "apply_profile" for args, _ in send.call_args_list))
+        self.assertEqual(queued.result()[0].status, self.WriteStatus.CONFLICT)
+        self.assertEqual(self.runtime.settings.profile.controls["secondary_key"], original)
+
+    def test_apply_choice_opens_the_same_page_without_a_dialog(self):
+        from PySide6.QtWidgets import QDialog
+        from voice_stt_client.core.controller import CommandResult
+        from voice_stt_client.ui.main_window import MainPage
+
+        self.desktop.show_main_window()
+        self.bridge.command_completed.emit("reconnect_server", CommandResult(False, "apply_choice_required"))
+        self.pump(lambda: self.desktop.main_window.current_page is MainPage.SETTINGS)
+        self.assertTrue(self.page.isVisible())
+        self.assertFalse(any(dialog.isVisible() for dialog in self.page.findChildren(QDialog)))
+
+
+class EarlyOpeningTests(AppHostCase):
+    open_before_start = True
+
+    def test_settings_open_before_bridge_start_recovers_without_reopening_window(self):
+        self.assertTrue(self.page.active)
+        self.assertTrue(self.page.lease.available)
+        self.pump(lambda: self.page.lease.view is not None and self.page.lease.view.connected_ready)
+        self.assertIsNone(self.desktop.settings_dialog)
 
 
 if __name__ == "__main__":

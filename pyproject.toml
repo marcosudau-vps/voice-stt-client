@@ -40,6 +40,7 @@ include = ["voice_stt_client*"]
 voice_stt_client = [
   "config.yaml",
   "resources/*.json",
+  "ui/settings_v2/resources/*.json",
   "build_identity.json",
   "assets/feedback_sounds/debug/*.wav",
   "assets/feedback_sounds/debug/*.md",

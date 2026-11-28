@@ -7,7 +7,7 @@ import unittest
 import urllib.error
 from pathlib import Path
 
-from scripts.client_release_guard import candidate_files, pypi_states, sha256
+from scripts.client_release_guard import VERSION, candidate_files, pypi_states, sha256
 
 
 class FakeResponse(io.BytesIO):
@@ -25,15 +25,15 @@ class ClientReleaseGuardTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.files = {
             "exe": self.root / "voice-stt-client.exe",
-            "wheel": self.root / "voice_stt_client-1.0.0-py3-none-any.whl",
-            "sdist": self.root / "voice_stt_client-1.0.0.tar.gz",
+            "wheel": self.root / f"voice_stt_client-{VERSION}-py3-none-any.whl",
+            "sdist": self.root / f"voice_stt_client-{VERSION}.tar.gz",
         }
         for kind, path in self.files.items():
             path.write_bytes(kind.encode())
 
     def test_candidate_has_exact_three_products(self):
         self.assertEqual(candidate_files(self.root), self.files)
-        renamed = self.root / "voice-stt-client-v1.0.0-windows-x64.exe"
+        renamed = self.root / f"voice-stt-client-v{VERSION}-windows-x64.exe"
         self.files["exe"].rename(renamed)
         self.assertEqual(candidate_files(self.root)["exe"], renamed)
         (self.root / "extra.exe").write_bytes(b"other")

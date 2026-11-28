@@ -1169,16 +1169,21 @@ class TestDesktopWiring(QtTestCase):
         from tests.test_ui_application import FakeBridge, FakeGuard, FakeHotkeyBackend
         from voice_stt_client.ui.v2_application import V2DesktopApplication as DesktopApplication
 
-        class DialogCapableBridge(FakeBridge):
-            """The settings dialog wires two history commands the AP06 double
-            does not carry; the log view needs the dialog to exist."""
+        class DiagnosticsBridge(FakeBridge):
+            """Return a correlated manager result on a subsequent Qt turn."""
 
-            def delete_history_entry(self, entry_id):
-                self.calls.append(("delete_history_entry", entry_id))
-                return True
+            def clear_diagnostics(self, clear, *, done):
+                from PySide6.QtCore import QTimer
+                from voice_stt_client.core.controller import CommandResult
 
-            def clear_history(self):
-                self.calls.append("clear_history")
+                def complete():
+                    try:
+                        result = clear()
+                    except TimeoutError:
+                        result = CommandResult(False, "diagnostics_timeout")
+                    done(result)
+
+                QTimer.singleShot(0, self, complete)
                 return True
 
         config = AppConfig()
@@ -1187,7 +1192,7 @@ class TestDesktopWiring(QtTestCase):
             self.application,
             config,
             FakeGuard(),
-            bridge=DialogCapableBridge(),
+            bridge=DiagnosticsBridge(),
             hotkey_backend=FakeHotkeyBackend(),
             observability_manager=manager,
         )
@@ -1226,22 +1231,30 @@ class TestDesktopWiring(QtTestCase):
         manager = FakeManager(clear_result=12)
         desktop = self.make_desktop(manager=manager)
         desktop.show_settings()
-        desktop.clear_diagnostics_history()
+        result = []
+        self.assertTrue(desktop.settings_host.clear_diagnostics(lambda *values: result.append(values)))
+        self.assertEqual(result, [])
+        self.pump(0.1)
         self.assertEqual(manager.clear_calls, 1)
-        self.assertIn("12", desktop._local_dialog.logging_status.text())
+        self.assertEqual(result, [(True, "12 Diagnoseeinträge gelöscht.")])
 
     def test_a_failing_clear_is_reported_not_raised(self):
         manager = FakeManager(clear_raises=True)
         desktop = self.make_desktop(manager=manager)
         desktop.show_settings()
-        desktop.clear_diagnostics_history()
-        self.assertIn("fehlgeschlagen", desktop._local_dialog.logging_status.text())
+        result = []
+        self.assertTrue(desktop.settings_host.clear_diagnostics(lambda *values: result.append(values)))
+        self.pump(0.1)
+        self.assertFalse(result[0][0])
+        self.assertIn("Zeitüberschreitung", result[0][1])
 
     def test_clear_without_a_manager_says_so(self):
         desktop = self.make_desktop(manager=None)
         desktop.show_settings()
-        desktop.clear_diagnostics_history()
-        self.assertIn("Keine Diagnosequelle", desktop._local_dialog.logging_status.text())
+        result = []
+        desktop.diagnostics_history_cleared.connect(lambda *values: result.append(values))
+        self.assertFalse(desktop.clear_diagnostics_history())
+        self.assertEqual(result, [(False, "Keine Diagnosequelle verfügbar.")])
 
     def test_shutdown_releases_the_embedded_log_query_worker(self):
         desktop = self.make_desktop(manager=FakeManager())

@@ -438,16 +438,19 @@ class QtRuntime(unittest.TestCase):
         self.assertEqual(self.runtime.controls.config.primary_key, 'Ctrl+Shift+F11')
         self.assertEqual(self.desktop.config.v2_profile['controls']['primary_key'], 'Ctrl+Shift+F11')
 
-    def test_dialog_close_reopen_new_lease_and_shutdown_all_workers(self):
+    def test_settings_close_reopen_new_lease_and_shutdown_all_workers(self):
         if self._child_done: return
         self.desktop.show_settings()
-        self.wait(lambda: self.desktop.settings_dialog._view is not None)
-        old = self.desktop._settings_port._session
-        self.desktop.settings_dialog.close(); self.app.processEvents()
+        page = self.desktop.settings_page
+        self.wait(lambda: page.lease.view is not None)
+        old = page.lease._bridge._session
+        self.desktop.main_window.close()
+        self.app.processEvents()
         self.assertFalse(old.active)
         self.desktop.show_settings()
-        self.wait(lambda: self.desktop._settings_port._session is not None)
-        self.assertIsNot(old, self.desktop._settings_port._session)
+        self.wait(lambda: page.lease.view is not None)
+        self.assertIsNot(old, page.lease._bridge._session)
+        self.assertIsNone(self.desktop.settings_dialog)
         self.desktop.shutdown()
         self.assertFalse(self.bridge.is_running)
         self.assertFalse(self.runtime.queue._worker_thread.is_alive())
@@ -510,7 +513,9 @@ class QtRuntime(unittest.TestCase):
             return [dict(index=0, name='synthetic input', channels=1)]
         with patch('voice_stt_client.core.audio_capture.AudioCapture.list_devices', side_effect=listed):
             self.desktop.show_settings()
-            self.wait(lambda: self.desktop._local_dialog._editors['audio.device'].count() == 2)
+            session = self.desktop.settings_page.session
+            source = session.choices_source(session.element('local.audio.device'))
+            self.wait(lambda: any(option.label == 'synthetic input' for option in session.options(source) or ()))
         self.assertNotIn(threading.get_ident(), enumerations)
         candidate = deepcopy(self.desktop.config)
         candidate.overlay.enabled = not candidate.overlay.enabled
@@ -595,6 +600,7 @@ class QtRuntime(unittest.TestCase):
         old = deepcopy(self.desktop.config)
         candidate = deepcopy(old)
         candidate.overlay.enabled = not old.overlay.enabled
+        candidate.event_stream.connect_timeout = old.event_stream.connect_timeout + 1
         update = self.runtime.logs.update_config
         attempts = []
         async def fail_once(*args):
@@ -610,7 +616,9 @@ class QtRuntime(unittest.TestCase):
         self.assertEqual(self.desktop.config, old)
         self.assertEqual(self.runtime.config, old)
         self.assertEqual(self.runtime.queue.config, old)
-        self.assertEqual(AppConfig.load(old._config_source_path).overlay, old.overlay)
+        restored = AppConfig.load(old._config_source_path)
+        self.assertEqual(restored.overlay, old.overlay)
+        self.assertEqual(restored.event_stream.connect_timeout, old.event_stream.connect_timeout)
         self.assert_settings_audit(success=False, status='local_apply_failed')
 
     def test_local_settings_busy_attempt_preserves_pending_audit_correlation(self):
@@ -695,8 +703,8 @@ class QtRuntime(unittest.TestCase):
         self.assertEqual(len({r.correlation_id for r in records}), 1)
         self.assertRegex(records[0].correlation_id, r'^settings:[0-9a-f]{12}$')
         self.assertTrue(records[1].details['success'])
-        self.assertIn(records[2].details['status'], ('applied', 'shutdown'))
-        self.assertEqual(records[2].details['success'], records[2].details['status'] == 'applied')
+        self.assertEqual(records[2].details['status'], 'applied')
+        self.assertTrue(records[2].details['success'])
         self.assertIsNone(self.desktop._settings_apply_correlation)
         self.assertFalse(self.bridge.is_running)
         self.assertFalse(self.desktop.hotkeys._registered_ids)

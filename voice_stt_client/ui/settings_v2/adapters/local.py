@@ -124,15 +124,20 @@ class LocalAdapter(PageAdapter):
         except ValueError:
             return rejected(changes, message("invalid_value"))
         keys = [c.key for c in changes]
-        return self.submit("local.apply", keys, lambda completion: self._start_apply(completion, values))
+        return self.submit("local.apply", keys, lambda completion: self._start_apply(completion, values, tuple(changes)))
 
     # -- GUI thread (job) -------------------------------------------------------------
-    def _start_apply(self, completion, values: dict) -> None:
+    def _start_apply(self, completion, values: dict, changes) -> None:
         keys = list(values)
         config = self.host.current_config()
+        self.refresh(config)
+        conflicts = self.check_revisions(changes)
+        if conflicts:
+            completion.resolve([WriteResult(key, WriteStatus.CONFLICT if key in conflicts else WriteStatus.REJECTED,
+                                            message("stale_revision"), self.current(key)) for key in keys])
+            return
         changed = {path: value for path, value in values.items() if get_config_value(config, path) != value}
         if not changed:
-            self.refresh(config)
             completion.resolve(self._results(keys, config))
             return
         try:
@@ -150,11 +155,18 @@ class LocalAdapter(PageAdapter):
                 self.on_config_applied(config_now)
             if outcome.success:
                 self.set_status("Lokale Einstellungen übernommen.")
-                completion.resolve(self._results(keys, config_now))
+                results = self._results(keys, config_now)
+                if outcome.status == "applied_led_restart_failed":
+                    text = message(outcome.status)
+                    self.set_status(text)
+                    results = [WriteResult(r.key, WriteStatus.PENDING, text, r.report)
+                               if r.key.startswith("led.") else r for r in results]
+                completion.resolve(results)
             else:
-                text = message("local_apply_failed") + (f" {outcome.message}" if outcome.message else "")
+                unknown = outcome.status == "outcome_unknown"
+                text = message(outcome.status) + (f" {outcome.message}" if outcome.message else "")
                 self.set_status(text)
-                completion.resolve([WriteResult(k, WriteStatus.REJECTED, text, self.current(k)) for k in keys])
+                completion.resolve([WriteResult(k, WriteStatus.UNKNOWN if unknown else WriteStatus.REJECTED, text, self.current(k)) for k in keys])
 
         self.set_status("Lokale Einstellungen werden geprüft und angewendet …")
         if not self.host.apply_local(candidate, policies, done):

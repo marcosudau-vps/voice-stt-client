@@ -226,6 +226,9 @@ class HistoryElement(ElementWidget):
                             "Verlauf nicht verfügbar.")
 
     def set_entries(self, entries) -> None:
+        if entries is None:
+            self.status.setText("Verlauf konnte nicht geladen werden.")
+            return
         self._entries = list(entries)
         self.table.setRowCount(len(self._entries))
         for row, entry in enumerate(self._entries):
@@ -248,8 +251,10 @@ class HistoryElement(ElementWidget):
         if entry_id is None:
             self.status.setText("Bitte einen Eintrag wählen.")
             return
-        self.status.setText("Erneutes Einfügen angefordert." if self.services.reinsert(entry_id)
-                            else "Erneutes Einfügen nicht verfügbar.")
+        self.status.setText("Einfügeversuch wird vorbereitet …")
+        if not self.services.reinsert(entry_id, lambda ok: self.status.setText(
+                "Einfügeversuch steht in der Warteschlange." if ok else "Einfügeversuch konnte nicht gestartet werden.")):
+            self.status.setText("Erneutes Einfügen nicht verfügbar.")
 
     def _delete(self) -> None:
         entry_id = self._selected()
@@ -258,7 +263,10 @@ class HistoryElement(ElementWidget):
             return
         if not self.services.confirm("Ausgewählten Verlaufseintrag löschen?"):
             return
-        self.status.setText("Löschen angefordert." if self.services.delete(entry_id) else "Löschen nicht verfügbar.")
+        self.status.setText("Eintrag wird gelöscht …")
+        if not self.services.delete(entry_id, lambda ok: self.status.setText(
+                "Eintrag gelöscht." if ok else "Eintrag konnte nicht gelöscht werden.")):
+            self.status.setText("Löschen nicht verfügbar.")
 
     def apply_access(self, access) -> None:
         for button in (self.refresh_button, self.reinsert_button, self.delete_button):
