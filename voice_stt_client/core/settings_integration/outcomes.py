@@ -34,15 +34,22 @@ _REJECTED = {
     "settings_metadata_required", "empty_settings_patch", "invalid_seconds", "invalid_value",
     "decision_cancelled", "v2_settings_required", "local_apply_failed", "unsupported_key",
     "activation_close_rejected", "deferred",
+    # AP-FINAL-DELIVERY engine/model facet: refused before or by the server, unchanged.
+    "model_not_in_catalog", "model_unavailable", "model_shared_required", "kroko_single_identity",
+    "models_switch_rejected", "models_lifecycle_rejected", "models_lifecycle_busy", "models_unload_busy",
+    "models_already_loaded", "models_already_unloaded",
 }
 _DENIED = {"admin_unauthorized", "admin_disabled", "admin_check_required", "admin_key_required"}
-_CONFLICT = {"settings_revision_conflict", "apply_context_changed", "stale_revision"}
+_CONFLICT = {"settings_revision_conflict", "apply_context_changed", "stale_revision", "models_changed_concurrently"}
 _FAILED = {"dialog_closed", "core_unavailable", "settings_busy", "server_switch_in_progress",
            "server_origin_changed", "http_unavailable", "http_timeout", "http_worker_busy",
-           "credential_store_unavailable", "lease_unavailable", "coordinator_closed", "not_connected"}
+           "credential_store_unavailable", "lease_unavailable", "coordinator_closed", "not_connected",
+           "models_read_failed", "models_reconcile_required"}
 _UNKNOWN = {"http_outcome_unknown", "server_patch_not_confirmed", "settings_not_confirmed",
             "settings_operation_failed", "connection_changed", "server_persistence_failed",
-            "settings_snapshot_timeout", "timeout", "invalid_server_patch_response", "outcome_unknown"}
+            "settings_snapshot_timeout", "timeout", "invalid_server_patch_response", "outcome_unknown",
+            "models_outcome_unknown", "models_switch_failed", "models_lifecycle_failed", "models_load_failed",
+            "models_unload_failed", "models_not_confirmed", "models_readback_required", "invalid_models_response"}
 
 MESSAGES = {
     "admin_key_required": "Bitte einen Admin-Key eingeben oder den gespeicherten Key laden.",
@@ -102,6 +109,28 @@ MESSAGES = {
     "http_unavailable": "Server nicht erreichbar; nichts geändert.",
     "http_timeout": "Server antwortet nicht; nichts geändert.",
     "deferred": "Vorgemerkt – nichts geändert.",
+    "model_not_in_catalog": "Das gewählte Modell fehlt im aktuellen Serverkatalog. Modellstatus neu lesen.",
+    "model_unavailable": "Das gewählte Modell ist auf dem Server derzeit nicht verfügbar (Validierung/Lizenz). Nichts geändert.",
+    "model_shared_required": "Final und Realtime sind identisch – dafür „Realtime nutzt das Hauptmodell“ aktivieren.",
+    "kroko_single_identity": "Kroko erlaubt nur ein gemeinsames Modell für Final und Realtime (Hauptmodell teilen).",
+    "models_switch_rejected": "Der Server hat den Modellwechsel abgelehnt (400). Nichts geändert.",
+    "models_lifecycle_rejected": "Der Server hat die Lifecycle-Einstellung abgelehnt (400). Nichts geändert.",
+    "models_lifecycle_busy": "Modelle werden gerade geladen oder entladen. Später erneut versuchen.",
+    "models_unload_busy": "Entladen abgelehnt (409): Audio ist aktiv oder Transkriptionen laufen. Nichts geändert.",
+    "models_already_loaded": "Die Modelle sind bereits geladen.",
+    "models_already_unloaded": "Die Modelle sind bereits entladen; sie werden bei Bedarf geladen.",
+    "models_changed_concurrently": "Die serverweite Modellkonfiguration wurde inzwischen geändert. Neu gelesen – bitte bewusst erneut entscheiden.",
+    "models_read_failed": "Der Modellstatus konnte nicht gelesen werden. Nichts geändert.",
+    "models_reconcile_required": "Ein früherer Modellvorgang ist unbestätigt. Erst „Modellstatus neu lesen“, dann erneut entscheiden.",
+    "models_outcome_unknown": "Keine Antwort vom Server. Der Ausgang ist unklar; vor weiteren Aktionen Modellstatus neu lesen.",
+    "models_switch_failed": "Der Modellwechsel ist auf dem Server fehlgeschlagen. Ausgang unklar; Modellstatus neu lesen.",
+    "models_lifecycle_failed": "Die Lifecycle-Änderung ist fehlgeschlagen. Ausgang unklar; Modellstatus neu lesen.",
+    "models_load_failed": "Das Laden ist fehlgeschlagen. Ausgang unklar; Modellstatus neu lesen.",
+    "models_unload_failed": "Das Entladen ist fehlgeschlagen. Ausgang unklar; Modellstatus neu lesen.",
+    "models_not_confirmed": "Der Server hat den gewünschten Stand nicht bestätigt. Vor weiteren Aktionen Modellstatus neu lesen.",
+    "models_readback_required": "Die Änderung wurde gesendet, aber nicht zurückgelesen. Vor weiteren Aktionen Modellstatus neu lesen.",
+    "invalid_models_response": "Unerwartete Modellantwort des Servers (fail closed). Nichts übernommen.",
+    "empty_settings_patch": "Keine Änderung gegenüber dem Serverstand.",
 }
 
 

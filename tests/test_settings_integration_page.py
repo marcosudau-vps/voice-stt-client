@@ -272,14 +272,28 @@ class StructureTests(PageCase):
 
 class CoreTests(PageCase):
     def test_fresh_page_has_no_invalid_or_unavailable_values(self):
-        bad = []
+        # AP-FINAL-DELIVERY: the admin model facet is read via the admin-only
+        # GET /api/models; before the shared admin gate is open it has no server
+        # value and must show exactly "locked/unavailable" (fail closed), read-only.
+        locked_models = {"admin.models.final", "admin.models.realtime_shared", "admin.models.realtime",
+                         *(f"admin.models.lifecycle.{name}" for name in
+                           ("automaticUnloadEnabled", "idleTimeoutSeconds", "memoryPolicyEnabled",
+                            "allowTwoMediumModels"))}
+        bad, locked = [], set()
         for element in self.session.tree.walk():
             if element.bind is None:
                 continue
             status = self.state(element.id).status
+            if element.id in locked_models:
+                locked.add(element.id)
+                self.assertEqual(status, self.Status.UNAVAILABLE, element.id)
+                self.assertIn("Gesperrt", self.state(element.id).message, element.id)
+                self.assertFalse(self.session.access(element.id).editable, element.id)
+                continue
             if status in (self.Status.INVALID, self.Status.UNAVAILABLE, self.Status.LOADING):
                 bad.append((element.id, status.name, self.state(element.id).message))
         self.assertEqual(bad, [])
+        self.assertEqual(locked, locked_models)
         self.assertFalse(self.session.dirty)
 
     def test_session_values_are_seconds_and_apply_is_exact_ms(self):

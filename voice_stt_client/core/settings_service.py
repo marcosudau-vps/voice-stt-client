@@ -38,6 +38,10 @@ SESSION_KEYS = (*NA_KEYS, *UNSUPPORTED_SESSION, "wakeWord.selection", *SUPPRESSI
 SERVER_DEFAULT_KEYS = (*NA_KEYS, *UNSUPPORTED_SESSION, *SERVER_KEYS)
 # Public, unauthenticated candidate reads (AP-04A server probe). GET only.
 PROBE_ROUTES = ("/health", "/api/v2/info")
+# Admin-guarded engine/model routes; see core/model_admin.py for the contract.
+MODEL_ROUTE_METHODS = {"/api/models": ("GET",), "/api/models/active": ("GET", "PUT"),
+                       "/api/models/lifecycle": ("GET", "PUT"), "/api/models/load": ("POST",),
+                       "/api/models/unload": ("POST",)}
 
 
 class SettingsError(ValueError):
@@ -96,11 +100,19 @@ class SettingsHTTP:
         self._lock = asyncio.Lock()
         self._worker = None
 
-    async def request(self, method, path, *, body=None, admin_key=None):
-        if method not in ("GET", "PATCH", "POST") or path not in (
+    async def request(self, method, path, *, body=None, admin_key=None, timeout=None):
+        if path in MODEL_ROUTE_METHODS:
+            # Admin-only model routes (AP-FINAL-DELIVERY, verified server contract).
+            if method not in MODEL_ROUTE_METHODS[path] or not admin_key:
+                raise SettingsError("unsupported_http_route")
+        elif method not in ("GET", "PATCH", "POST") or path not in (
                 "/api/v2/settings/schema", "/api/v2/settings/server", "/api/v2/wake-words", "/api/v2/wake-words/refresh",
                 *PROBE_ROUTES) or path in PROBE_ROUTES and (method != "GET" or admin_key is not None):
             raise SettingsError("unsupported_http_route")
+        if timeout is not None and (type(timeout) not in (float, int) or not math.isfinite(timeout)
+                                    or not self.timeout <= timeout <= 170 or path not in MODEL_ROUTE_METHODS):
+            raise SettingsError("invalid_http_timeout")
+        limit = self.timeout if timeout is None else timeout
         async with self._lock:
             if self._worker is not None:
                 try:
@@ -110,16 +122,16 @@ class SettingsHTTP:
                 except (SettingsError, OSError):
                     pass
                 self._worker = None
-            self._worker = asyncio.create_task(asyncio.to_thread(self._request, method, path, body, admin_key))
+            self._worker = asyncio.create_task(asyncio.to_thread(self._request, method, path, body, admin_key, limit))
             try:
-                return await asyncio.wait_for(asyncio.shield(self._worker), self.timeout)
+                return await asyncio.wait_for(asyncio.shield(self._worker), limit)
             except TimeoutError:
                 raise SettingsError("http_outcome_unknown" if method != "GET" else "http_timeout") from None
             finally:
                 if self._worker.done():
                     self._worker = None
 
-    def _request(self, method, path, body, admin_key):
+    def _request(self, method, path, body, admin_key, timeout=None):
         headers = {"Accept": "application/json"}
         if admin_key is not None:
             headers["X-VoiceSTT-Admin-Key"] = admin_key
@@ -130,7 +142,7 @@ class SettingsHTTP:
             opener = build_opener(_NoRedirect(), HTTPSHandler(context=ssl.create_default_context()))
             request = Request(self.origin + path, data=data, headers=headers, method=method)
             try:
-                response = opener.open(request, timeout=self.timeout)
+                response = opener.open(request, timeout=self.timeout if timeout is None else timeout)
             except HTTPError as error:
                 response = error
             with response:
@@ -366,6 +378,8 @@ class SettingsService:
         self._refresh_requested = False
         self.last_metadata_error = None
         self.on_report = None
+        from .model_admin import ModelAdminService
+        self.models = ModelAdminService(self)
         old_accepted, old_message, old_lost = session.on_accepted, session.on_message, session.on_lost
 
         def accepted(binding):

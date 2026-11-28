@@ -15,6 +15,7 @@ from dataclasses import dataclass, fields
 from typing import Iterable, Mapping
 
 from voice_stt_client.core.logging_settings_metadata import ALL_SETTING_DEFINITIONS
+from voice_stt_client.core.model_admin import LIFECYCLE_FIELDS
 from voice_stt_client.core.settings_metadata import SettingDefinition, SettingType
 from voice_stt_client.core.settings_service import (
     NA_KEYS, SERVER_DEFAULT_KEYS, SESSION_KEYS, SUPPRESSION_KEYS, UNSUPPORTED_SESSION,
@@ -86,6 +87,24 @@ LEGACY_ACTIONS = {
     "switch_server": "AP-04A V2CoreBridge.switch_server",
 }
 
+# AP-FINAL-DELIVERY: separate admin model operations (core/model_admin.py),
+# not keys of the 15-key server settings PATCH.
+MODEL_SELECTION_REFS = ("models.final", "models.realtime_shared", "models.realtime")
+MODEL_LIFECYCLE_REFS = tuple(f"models.lifecycle.{name}" for name in LIFECYCLE_FIELDS)
+MODEL_ACTIONS = {
+    "models_read": "Admin: GET /api/models (Katalog, aktive Lanes, Lifecycle, Verwaltung)",
+    "models_load": "Admin: POST /api/models/load nach Bestätigung",
+    "models_unload": "Admin: POST /api/models/unload nach Bestätigung (409 bei Busy)",
+}
+# Inventoried admin facets outside this package (no client write, decision later).
+OUT_OF_SCOPE_ADMIN = (
+    "Kroko-Lizenz (POST /api/kroko/license/refresh, Lizenz-Key in Engine-Optionen)",
+    "Generische Serverlimits/Konfiguration (PATCH /api/config)",
+    "Logging-/Event-Ausweitung",
+    "Sprache (PUT /api/language) und Wake-Word-Serverkonfiguration (PUT /api/wake-word)",
+    "Modellkatalog-Aktualisierung (POST /api/models/refresh)",
+)
+
 
 @dataclass(frozen=True)
 class SourceItem:
@@ -138,6 +157,12 @@ def source_inventory() -> tuple[SourceItem, ...]:
     for key in SERVER_DEFAULT_KEYS:
         items.append(SourceItem("admin", key, "admin", "Serverschema + /api/v2/settings/server",
                                 "Admin: verify/patch_server nach bestätigter Prüfung"))
+    for key in MODEL_SELECTION_REFS:
+        items.append(SourceItem("admin_model", key, "admin", "GET/PUT /api/models/active + GET /api/models",
+                                "Admin: models_switch nach Bestätigung, Readback"))
+    for key in MODEL_LIFECYCLE_REFS:
+        items.append(SourceItem("admin_model", key, "admin", "GET/PUT /api/models/lifecycle",
+                                "Admin: models_lifecycle nach Bestätigung, Readback"))
     items.append(SourceItem("connection", "server.url", "connection", "AppConfig.server.url + AP-04A",
                             "explizit: test_server_candidate / switch_server"))
     items.append(SourceItem("feedback", "feedback_mappings.events[*].sound", "feedback",
@@ -146,6 +171,8 @@ def source_inventory() -> tuple[SourceItem, ...]:
                             "FeedbackMappingConfig über LEFX FeedbackDocument", "gemeinsamer Feedback-Kandidat"))
     for name, origin in LEGACY_ACTIONS.items():
         items.append(SourceItem("action", name, "app", origin, "Aktion"))
+    for name, origin in MODEL_ACTIONS.items():
+        items.append(SourceItem("action", name, "admin", origin, "Admin-Aktion"))
     return tuple(items)
 
 

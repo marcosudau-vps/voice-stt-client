@@ -13,6 +13,12 @@ from voice_stt_client.core.credential_store import CredentialError
 from voice_stt_client.core.settings_service import SettingsError
 
 
+# Admitted mutations finish on their original core authority after close.
+MUTATIONS = ("patch_server", "apply_profile", "delete_credential",
+             "models_switch", "models_lifecycle", "models_load", "models_unload")
+OPERATIONS = ("load", "inspect", "load_credential", "verify", "models_read", *MUTATIONS)
+
+
 @dataclass(frozen=True)
 class UIReply:
     epoch: int
@@ -71,14 +77,13 @@ class V2SettingsBridge(QObject):
         if self._future is not None:
             # Let an admitted mutation finish on its original core authority.
             # The old UI epoch will ignore the result.
-            if self._operation not in ("patch_server", "apply_profile", "delete_credential"):
+            if self._operation not in MUTATIONS:
                 self._future.cancel()
             self._future = None
             self._operation = None
 
     def request(self, operation, **payload):
-        if not self._open or self.busy or operation not in (
-                "load", "inspect", "load_credential", "verify", "delete_credential", "patch_server", "apply_profile"):
+        if not self._open or self.busy or operation not in OPERATIONS:
             return None
         self._request_id += 1
         epoch, request_id = self._epoch, self._request_id

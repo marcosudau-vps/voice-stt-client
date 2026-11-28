@@ -43,7 +43,7 @@ class SettingsLease(QObject):
     INSPECT_INTERVAL_MS = 2500
     REPLY_TIMEOUT_MS = 30000
     MUTATION_TIMEOUT_MS = 130000
-    RECOVERABLE_STEPS = ("load", "inspect", "load_credential", "verify")
+    RECOVERABLE_STEPS = ("load", "inspect", "load_credential", "verify", "models_read")
 
     def __init__(self, host, coordinator: RequestCoordinator, parent: QObject | None = None):
         super().__init__(parent)

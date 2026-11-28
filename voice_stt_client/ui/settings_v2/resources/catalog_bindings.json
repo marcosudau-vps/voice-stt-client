@@ -1258,8 +1258,184 @@
     },
     "info.admin_later": {
       "type": "info",
-      "label": "Spätere Admin-Facetten",
-      "text": "Engines & Modelle, Modell-Lifecycle, Kroko-Lizenz und Serverlimits haben im Client noch keine Schreibschnittstelle. Sie sind inventarisiert und folgen als eigene Facetten; hier wird nichts simuliert."
+      "label": "Nicht freigegebene Admin-Facetten",
+      "text": "Kroko-Lizenz, generische Serverlimits, Logging-Ausweitung und weitere Admin-Konfiguration haben im Client bewusst keine Schreibschnittstelle. Sie sind inventarisiert und bedürfen einer gesonderten Freigabe; hier wird nichts simuliert. Der Kroko-Lizenzstatus ist unter „Engines & Modelle“ nur lesbar."
+    },
+    "admin.models.final": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "models.final",
+      "datatype": "choice",
+      "label": "Final-Engine und -Modell",
+      "description": "Serverweites Hauptmodell für bestätigte Texte.",
+      "source": {
+        "kind": "admin_model",
+        "ref": "models.final"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      },
+      "choices_from": {
+        "adapter": "admin",
+        "list": "model_options"
+      }
+    },
+    "admin.models.realtime_shared": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "models.realtime_shared",
+      "datatype": "bool",
+      "label": "Realtime nutzt das Hauptmodell",
+      "description": "sharedWithFinal: eine gemeinsame Modellinstanz für beide Lanes.",
+      "source": {
+        "kind": "admin_model",
+        "ref": "models.realtime_shared"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      }
+    },
+    "admin.models.realtime": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "models.realtime",
+      "datatype": "choice",
+      "label": "Realtime-Engine und -Modell",
+      "description": "Nur wirksam, wenn das Hauptmodell nicht geteilt wird.",
+      "source": {
+        "kind": "admin_model",
+        "ref": "models.realtime"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      },
+      "choices_from": {
+        "adapter": "admin",
+        "list": "model_options"
+      }
+    },
+    "admin.models.lifecycle.automaticUnloadEnabled": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "models.lifecycle.automaticUnloadEnabled",
+      "datatype": "bool",
+      "label": "Automatisch entladen",
+      "description": "Modelle nach Leerlauf entladen (serverweit).",
+      "source": {
+        "kind": "admin_model",
+        "ref": "models.lifecycle.automaticUnloadEnabled"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      }
+    },
+    "admin.models.lifecycle.idleTimeoutSeconds": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "models.lifecycle.idleTimeoutSeconds",
+      "datatype": "float",
+      "label": "Leerlauf bis zum Entladen",
+      "description": "Sekunden ohne Modellaktivität; mindestens 1.",
+      "source": {
+        "kind": "admin_model",
+        "ref": "models.lifecycle.idleTimeoutSeconds"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      }
+    },
+    "admin.models.lifecycle.memoryPolicyEnabled": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "models.lifecycle.memoryPolicyEnabled",
+      "datatype": "bool",
+      "label": "CPU-Speicherrichtlinie",
+      "description": "Begrenzt große Modellkombinationen auf CPU.",
+      "source": {
+        "kind": "admin_model",
+        "ref": "models.lifecycle.memoryPolicyEnabled"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      }
+    },
+    "admin.models.lifecycle.allowTwoMediumModels": {
+      "type": "setting",
+      "adapter": "admin",
+      "key": "models.lifecycle.allowTwoMediumModels",
+      "datatype": "bool",
+      "label": "Zwei Medium-Modelle erlauben",
+      "description": "Erhöht das Limit der Speicherrichtlinie auf zwei.",
+      "source": {
+        "kind": "admin_model",
+        "ref": "models.lifecycle.allowTwoMediumModels"
+      },
+      "permission": {
+        "adapter": "admin",
+        "scope": "server_admin"
+      }
+    },
+    "info.models_status": {
+      "type": "info",
+      "label": "Modellstatus",
+      "source": {
+        "value": {
+          "adapter": "admin",
+          "key": "models.status"
+        }
+      }
+    },
+    "info.models_lifecycle_status": {
+      "type": "info",
+      "label": "Lifecycle-Status",
+      "source": {
+        "value": {
+          "adapter": "admin",
+          "key": "models.lifecycle_status"
+        }
+      }
+    },
+    "action.models_read": {
+      "type": "action",
+      "label": "Modellstatus neu lesen",
+      "action": {
+        "adapter": "admin",
+        "name": "models_read"
+      },
+      "source": {
+        "kind": "action",
+        "ref": "models_read"
+      }
+    },
+    "action.models_load": {
+      "type": "action",
+      "label": "Modelle laden",
+      "action": {
+        "adapter": "admin",
+        "name": "models_load"
+      },
+      "source": {
+        "kind": "action",
+        "ref": "models_load"
+      }
+    },
+    "action.models_unload": {
+      "type": "action",
+      "label": "Modelle entladen",
+      "action": {
+        "adapter": "admin",
+        "name": "models_unload"
+      },
+      "source": {
+        "kind": "action",
+        "ref": "models_unload"
+      }
     }
   },
   "implicit": {

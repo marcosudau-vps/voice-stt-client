@@ -1032,6 +1032,89 @@
                     ]
                   },
                   {
+                    "id": "admin.models",
+                    "type": "page",
+                    "label": "Engines & Modelle",
+                    "children": [
+                      {
+                        "id": "admin.models.selection",
+                        "type": "group",
+                        "label": "Aktive Modelle (serverweit)",
+                        "description": "Katalog und Lanes kommen ausschließlich vom Server. Ein Wechsel gilt für alle Sitzungen und wird erst nach bestätigtem Readback als übernommen angezeigt.",
+                        "children": [
+                          {
+                            "ref": "admin.models.final",
+                            "id": "admin.models.final",
+                            "name": "admin_models_final"
+                          },
+                          {
+                            "ref": "admin.models.realtime_shared",
+                            "id": "admin.models.realtime_shared",
+                            "name": "admin_models_realtime_shared"
+                          },
+                          {
+                            "ref": "admin.models.realtime",
+                            "id": "admin.models.realtime",
+                            "name": "admin_models_realtime"
+                          },
+                          {
+                            "ref": "info.models_status",
+                            "id": "info.models_status",
+                            "name": "info_models_status"
+                          },
+                          {
+                            "ref": "action.models_read",
+                            "id": "action.models_read",
+                            "name": "action_models_read"
+                          }
+                        ]
+                      },
+                      {
+                        "id": "admin.models.lifecycle",
+                        "type": "group",
+                        "label": "Modell-Lifecycle",
+                        "description": "Laden, Entladen und Leerlaufrichtlinie sind eigene serverweite Aktionen, getrennt von der Modellwahl.",
+                        "children": [
+                          {
+                            "ref": "admin.models.lifecycle.automaticUnloadEnabled",
+                            "id": "admin.models.lifecycle.automaticUnloadEnabled",
+                            "name": "admin_models_lifecycle_automaticUnloadEnabled"
+                          },
+                          {
+                            "ref": "admin.models.lifecycle.idleTimeoutSeconds",
+                            "id": "admin.models.lifecycle.idleTimeoutSeconds",
+                            "name": "admin_models_lifecycle_idleTimeoutSeconds"
+                          },
+                          {
+                            "ref": "admin.models.lifecycle.memoryPolicyEnabled",
+                            "id": "admin.models.lifecycle.memoryPolicyEnabled",
+                            "name": "admin_models_lifecycle_memoryPolicyEnabled"
+                          },
+                          {
+                            "ref": "admin.models.lifecycle.allowTwoMediumModels",
+                            "id": "admin.models.lifecycle.allowTwoMediumModels",
+                            "name": "admin_models_lifecycle_allowTwoMediumModels"
+                          },
+                          {
+                            "ref": "info.models_lifecycle_status",
+                            "id": "info.models_lifecycle_status",
+                            "name": "info_models_lifecycle_status"
+                          },
+                          {
+                            "ref": "action.models_load",
+                            "id": "action.models_load",
+                            "name": "action_models_load"
+                          },
+                          {
+                            "ref": "action.models_unload",
+                            "id": "action.models_unload",
+                            "name": "action_models_unload"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
                     "id": "admin.later",
                     "type": "page",
                     "label": "Weitere Facetten",
@@ -1039,7 +1122,7 @@
                       {
                         "id": "admin.later.group",
                         "type": "group",
-                        "label": "Noch ohne Client-Schnittstelle",
+                        "label": "Außerhalb dieses Pakets",
                         "children": [
                           {
                             "ref": "info.admin_later",

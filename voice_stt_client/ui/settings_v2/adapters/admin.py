@@ -11,6 +11,8 @@
   the page.
 * ``patch_server`` is one request per submission; ms values are converted
   exactly, ``lessThanKeys`` are checked on the full server candidate.
+* Engines & Modelle / Modell-Lifecycle (``models.*``) are the separate model
+  operations of ``adapters/models.py`` behind the same permission.
 """
 from __future__ import annotations
 
@@ -26,6 +28,9 @@ from voice_stt_client.core.settings_integration.values import thaw
 from voice_stt_client.core.settings_service import SERVER_DEFAULT_KEYS, SettingsError
 
 from .base import PageAdapter, chain, rejected, status_of
+from .models import (
+    LIFECYCLE_STATUS, MODEL_ACTIONS, MODEL_CHOICES, MODEL_STATUS, MODEL_WRITE_KEYS, ModelFacetMixin,
+)
 from .profile import wake_options
 from .server_values import describe_value, effect_text, key_meta, less_than_conflict, to_page, to_protocol
 
@@ -34,11 +39,13 @@ SAVED_KEY = "\x00saved-credential\x00"  # sentinel, never a valid key (contains 
 REMEMBER_KEY, STATUS_KEY = "remember_key", "status"
 
 
-class AdminAdapter(PageAdapter):
-    STATUS_REPORT_KEYS = ("status",)
+class AdminAdapter(ModelFacetMixin, PageAdapter):
+    STATUS_REPORT_KEYS = ("status", MODEL_STATUS, LIFECYCLE_STATUS)
+    SCOPE = SCOPE
 
-    def __init__(self, coordinator, lease, *, expected: Mapping[str, str]):
+    def __init__(self, coordinator, lease, *, expected: Mapping[str, str], confirm=None):
         super().__init__("admin", coordinator)
+        self._init_models(confirm)
         self.lease = lease
         self.expected = dict(expected)
         self._view = None
@@ -65,6 +72,7 @@ class AdminAdapter(PageAdapter):
             self._granted = False
             if emit:
                 self.emit(PermissionChanged(SCOPE, False, message("admin_check_required")))
+        self._take_models(view, emit)
         self.publish(self._reports(view), emit=emit)
 
     def context_changed(self) -> None:
@@ -103,6 +111,7 @@ class AdminAdapter(PageAdapter):
                              f"{describe_value(default)}"))
         reports.append(self.make_report(REMEMBER_KEY, effective=self._remember))
         reports.append(self.make_report(STATUS_KEY, effective=self._status_text(v)))
+        reports.extend(self._model_reports(v))
         return reports
 
     def _status_text(self, v) -> str:
@@ -124,6 +133,7 @@ class AdminAdapter(PageAdapter):
     def describe(self):
         v = self.view()
         keys = {REMEMBER_KEY: KeyMeta("bool", writable=True), STATUS_KEY: KeyMeta("string", writable=False)}
+        keys.update(self._model_keys())
         if v is None:
             return AdapterDescription(keys=keys, complete=False)
         for key in SERVER_DEFAULT_KEYS:
@@ -138,6 +148,8 @@ class AdminAdapter(PageAdapter):
         return AdapterDescription(keys=keys, complete=True)
 
     def choices(self, list_name):
+        if list_name == MODEL_CHOICES:
+            return self._model_choices()
         v = self.view()
         if list_name == "wakewords":
             options = wake_options(v)
@@ -192,9 +204,18 @@ class AdminAdapter(PageAdapter):
         self._granted = False
         self.lease.revoke_admin()
         self._set_note("")
+        v = self.view()
+        if v is not None:
+            self.publish(self._model_reports(v))
         return None
 
     def write(self, changes):
+        models = [c for c in changes if c.key in MODEL_WRITE_KEYS]
+        if models:
+            others = [c for c in changes if c.key not in MODEL_WRITE_KEYS]
+            if others:
+                return rejected(changes, "Modelle, Serverdefaults und lokale Werte bitte getrennt übernehmen.")
+            return self._write_models(models)
         local = [c for c in changes if c.key == REMEMBER_KEY]
         server = [c for c in changes if c.key != REMEMBER_KEY]
         results = []
@@ -251,6 +272,8 @@ class AdminAdapter(PageAdapter):
             completion, patch, tuple(changes), stamp, v.settings.server_revision, v.settings.catalog_revision))
 
     def invoke(self, action, params):
+        if action in MODEL_ACTIONS:
+            return self._invoke_models(action)
         if action != "delete_credential":
             return super().invoke(action, params)
         stamp = self._context_stamp()
@@ -284,6 +307,7 @@ class AdminAdapter(PageAdapter):
                 self._set_note(message("credential_store_unavailable"))
             if granted:
                 completion.resolve(AuthResult(True, "Admin-Key geprüft."))
+                self._read_models_after_verify()
             else:
                 completion.resolve(AuthResult(False, message(reply.error or "admin_check_required")))
 

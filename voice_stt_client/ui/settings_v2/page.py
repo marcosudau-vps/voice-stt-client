@@ -135,7 +135,7 @@ class SettingsPage(QWidget):
         self.connection = ConnectionAdapter(self.coordinator, host, decide=self._decide, on_switched=self._switched)
         self.profile = ProfileAdapter(self.coordinator, self.lease, expected=expected_session, decide=self._decide,
                                       hotkey_suggestion=host.hotkey_suggestion)
-        self.admin = AdminAdapter(self.coordinator, self.lease, expected=expected_admin)
+        self.admin = AdminAdapter(self.coordinator, self.lease, expected=expected_admin, confirm=self.confirm)
         self.app = AppActionsAdapter(self.coordinator, host, self.lease,
                                      on_history_changed=self.history.refresh_history)
         self.adapters = (self.local, self.feedback, self.connection, self.profile, self.admin, self.app)

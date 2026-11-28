@@ -17,6 +17,7 @@ import threading
 from .activation_mirror import ACTIVATION_TERMINALS, freeze
 from .command_tracker import TransportLost
 from .credential_store import CredentialStore, credential_target
+from .model_admin import ModelsView, Selection
 from .settings_service import SettingsError, NA_KEYS, UNSUPPORTED_SESSION
 from .v2_controls import ControlConfig, ControlIntent, DuplicateControlHotkey, PauseView
 from .v2_profile import V2Profile, migrate_profile
@@ -65,6 +66,8 @@ class SettingsUIView:
     connected_wake_ids: tuple[str, ...]
     connected_ready: bool
     pause: PauseView
+    # Admin engine/model facet: only a verified lease ever carries a snapshot.
+    models: ModelsView | None = None
 
 
 class SettingsUISession:
@@ -91,6 +94,9 @@ class SettingsUISession:
         self._verified_generation = None
         self._credential_saved = False
         self._admin_epoch = 0
+        self._models = None
+        self._models_error = None
+        self._models_result = None
         self._lock = asyncio.Lock()
         self._lease_lock = threading.RLock()
 
@@ -104,6 +110,8 @@ class SettingsUISession:
             self._admin_epoch += 1
             self._key = None
             self._verified_generation = None
+            self._models = None
+            self._models_error = self._models_result = None
 
     def _guard(self, generation=None):
         if not self.active:
@@ -111,6 +119,7 @@ class SettingsUISession:
         if self.settings.http.origin != self.origin:
             self._key = None
             self._verified_generation = None
+            self._models = None
             raise SettingsError("server_origin_changed")
         if generation is not None and generation != self.settings.session.generation:
             self._verified_generation = None
@@ -136,7 +145,16 @@ class SettingsUISession:
             self._credential_saved, credential_target(self.origin), self.settings.last_metadata_error,
             freeze(view.trigger.get("configured", {}) if ready else {}),
             tuple(view.effective_settings.get("wakeWord.selection", ())) if ready else (),
-            ready, self.controls.pause_view)
+            ready, self.controls.pause_view, self._models_view(generation))
+
+    def _models_view(self, generation):
+        if self._key is None or self._verified_generation != generation:
+            return None
+        service = getattr(self.settings, "models", None)
+        if service is None:
+            return None
+        return ModelsView(self._models, service.reconcile_required(self.origin), self._models_error,
+                          self._models_result)
 
     async def load(self):
         self._guard()
@@ -219,6 +237,82 @@ class SettingsUISession:
             raise
         self._guard(generation)
         return self.view()
+
+    # -- admin engine/model facet (AP-FINAL-DELIVERY) ---------------------------
+    async def _models_call(self, operation, *, expected_context=None, mutation=True, **kwargs):
+        """Shared admin binding: verified key, same origin/generation/session.
+
+        The context is checked right before the request (``authorize``) and
+        again after the answer. 401/403 or an origin change revoke the lease's
+        admin verification; nothing is retried here.
+        """
+        self._guard()
+        generation = self.settings.session.generation
+        epoch = self._admin_epoch
+        if not self._key or self._verified_generation != generation:
+            raise SettingsError("admin_check_required")
+        service = getattr(self.settings, "models", None)
+        if service is None:
+            raise SettingsError("unsupported_key")
+        session_id = expected_context.session_id if expected_context is not None else None
+
+        def authorize():
+            self._guard(generation)
+            if epoch != self._admin_epoch or not self._key or self._verified_generation != generation:
+                raise SettingsError("admin_check_required")
+            if expected_context is not None and self.context().session_id != session_id:
+                raise SettingsError("apply_context_changed")
+
+        if expected_context is not None:
+            self._guard(expected_context.generation)
+        authorize()
+        key = self._key
+        try:
+            result = await getattr(service, operation)(admin_key=key, origin=self.origin, authorize=authorize,
+                                                       **kwargs)
+        except SettingsError as error:
+            if error.status in (401, 403) or error.code in ("admin_unauthorized", "admin_disabled"):
+                self._verified_generation = None
+                self._models = None
+            if error.code == "server_origin_changed":
+                self._key = None
+                self._verified_generation = None
+                self._models = None
+            if epoch == self._admin_epoch:
+                self._models_error = error.code
+                self._models_result = None
+            raise
+        self._guard(generation)
+        if epoch != self._admin_epoch:
+            raise SettingsError("connection_changed")
+        snapshot = result[0] if isinstance(result, tuple) else result
+        self._models = snapshot
+        self._models_error = None
+        self._models_result = operation if mutation else None
+        if isinstance(result, tuple) and operation == "switch" and isinstance(result[1], Mapping):
+            self._models_result = "switch_reloaded" if result[1].get("reloaded") is True else "switch_saved"
+        return self.view()
+
+    async def models_read(self):
+        return await self._models_call("read", mutation=False)
+
+    async def models_switch(self, final, realtime, shared, *, expected, expected_context=None):
+        if not isinstance(expected, (tuple, list)) or len(expected) != 3:
+            raise SettingsError("invalid_type")
+        return await self._models_call("switch", selection=Selection(final, realtime, shared),
+                                       expected=Selection(*expected), expected_context=expected_context)
+
+    async def models_lifecycle(self, changes, *, expected, expected_context=None):
+        if not isinstance(changes, Mapping) or not isinstance(expected, Mapping):
+            raise SettingsError("invalid_type")
+        return await self._models_call("configure_lifecycle", changes=dict(changes), expected=dict(expected),
+                                       expected_context=expected_context)
+
+    async def models_load(self, *, expected_context=None):
+        return await self._models_call("load", expected_context=expected_context)
+
+    async def models_unload(self, *, expected_context=None):
+        return await self._models_call("unload", expected_context=expected_context)
 
     def _candidate(self, profile, repair_fields=()):
         if not isinstance(profile, dict):
