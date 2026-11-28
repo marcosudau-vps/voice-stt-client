@@ -50,10 +50,11 @@ class AppHostCase(ChildQtCase):
         self.world = World()
         config = config_in(self.folder.name)
         self.runtime = None
+        self.injection_backend = MockInjectionBackend()
 
         def factory(cfg):
             self.runtime = V2Runtime(cfg, connector=self.world.connector, http=self.world.http_factory(cfg.server.url),
-                                     http_factory=self.world.http_factory, backend=MockInjectionBackend(),
+                                     http_factory=self.world.http_factory, backend=self.injection_backend,
                                      switch_timeout=5)
             return self.runtime
 
@@ -254,6 +255,29 @@ class ProductiveHooksTests(AppHostCase):
             self.assertFalse(any(args[0] == "apply_profile" for args, _ in send.call_args_list))
         self.assertEqual(queued.result()[0].status, self.WriteStatus.CONFLICT)
         self.assertEqual(self.runtime.settings.profile.controls["secondary_key"], original)
+
+    def test_history_reinsert_reports_worker_result_after_the_send(self):
+        from threading import Event
+        entered, release = Event(), Event()
+        send = self.injection_backend.send_input_keyboard
+
+        def delayed(events):
+            entered.set()
+            if not release.wait(3):
+                raise RuntimeError("synthetic worker timeout")
+            return send(events)
+
+        entry = self.runtime.history.add_entry("synthetic", 1, "History worker proof")
+        outcomes = []
+        with patch.object(self.injection_backend, "send_input_keyboard", side_effect=delayed):
+            try:
+                self.assertTrue(self.host.reinsert_history_entry(entry.id, outcomes.append))
+                self.pump(entered.is_set)
+                self.assertEqual(outcomes, [])
+            finally:
+                release.set()
+            self.pump(lambda: outcomes)
+        self.assertEqual(outcomes, ["command_sent"])
 
     def test_apply_choice_opens_the_same_page_without_a_dialog(self):
         from PySide6.QtWidgets import QDialog

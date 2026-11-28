@@ -649,7 +649,7 @@ class SettingsService:
         return p._freeze(body)
 
     def _adopt_server_values(self, generation, revision, requested, effective):
-        scope = (self.http.origin, generation)
+        scope = (self.session.config.url, generation)
         if (scope == self._server_values_scope and self.server_revision is not None
                 and revision < self.server_revision):
             return

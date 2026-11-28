@@ -106,7 +106,7 @@ class AdminAdapter(PageAdapter):
         return reports
 
     def _status_text(self, v) -> str:
-        parts = ["Admin-Key geprüft." if v.admin_verified else "Gesperrt – Admin-Key prüfen.",
+        parts = ["Admin-Key geprüft." if self._granted and v.admin_verified else "Gesperrt – Admin-Key prüfen.",
                  "Key im Credential Manager gespeichert." if v.credential_saved
                  else "Keine bestätigte dauerhafte Speicherung.",
                  f"Ziel: {v.credential_target}"]
@@ -190,7 +190,9 @@ class AdminAdapter(PageAdapter):
         if scope != SCOPE:
             return None
         self._granted = False
-        return chain(self.lease.rebuild(), lambda reply: None, lambda error: None)
+        self.lease.revoke_admin()
+        self._set_note("")
+        return None
 
     def write(self, changes):
         local = [c for c in changes if c.key == REMEMBER_KEY]
@@ -273,13 +275,13 @@ class AdminAdapter(PageAdapter):
                 completion.resolve(AuthResult(False, message("connection_changed")))
                 return
             view = reply.view
+            verified_in_memory = reply.error == "credential_store_unavailable"
+            granted = view is not None and view.admin_verified and (reply.error is None or verified_in_memory)
+            self._granted = granted
             if view is not None:
                 self.take_view(view)
-            granted = reply.error is None and view is not None and view.admin_verified
-            if reply.error == "credential_store_unavailable" and view is not None and view.admin_verified:
-                granted = True
+            if verified_in_memory and granted:
                 self._set_note(message("credential_store_unavailable"))
-            self._granted = granted
             if granted:
                 completion.resolve(AuthResult(True, "Admin-Key geprüft."))
             else:

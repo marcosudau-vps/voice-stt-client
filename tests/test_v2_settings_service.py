@@ -433,6 +433,18 @@ class Service(unittest.IsolatedAsyncioTestCase):
         session.on_message(session.binding, p.parse_snapshot(olddata))
         self.assertEqual(service.report(), report)
 
+    async def test_late_read_does_not_replace_newer_server_values(self):
+        _, service, _, http = await self.start()
+        baseline = deepcopy(http.server)
+        revision = service.server_revision
+        http.server["settingsRevision"] = revision + 1
+        await service.read_server()
+        values = service.server_requested
+        http.server = baseline
+        await service.read_server()
+        self.assertEqual(service.server_revision, revision + 1)
+        self.assertEqual(service.server_requested, values)
+
     async def test_server_revision_patch_no_change_and_unclear_read_no_retry(self):
         session, service, socket, http = await self.start()
         # Server starts at its own revision, unrelated to session revision 1.

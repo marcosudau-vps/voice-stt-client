@@ -257,7 +257,7 @@ class FakeHost:
 
     def reinsert_history_entry(self, entry_id, done):
         self.calls.append(("reinsert", entry_id))
-        done(self.reinsert_ok)
+        done("command_sent" if self.reinsert_ok else "failed")
         return True
 
     def delete_history_entry(self, entry_id, done):

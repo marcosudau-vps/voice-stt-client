@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from enum import Enum
 import logging
 import threading
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 from voice_stt_client.core.history import HistoryEntry, TranscriptHistoryManager
 from voice_stt_client.core.text_injector import TextInjectionQueue
@@ -162,7 +162,7 @@ class TranscriptReinsertionService:
                 error_message="No transcript history available.",
             )
 
-    def reinsert_entry(self, entry_id: str) -> ReinsertionResult:
+    def reinsert_entry(self, entry_id: str, *, on_finished: Callable[[str], None] | None = None) -> ReinsertionResult:
         """
         Reinsert a specific transcript entry by its ID.
 
@@ -193,7 +193,7 @@ class TranscriptReinsertionService:
             if memory_entries:
                 selected_entry = next((e for e in memory_entries if e.id == entry_id), None)
                 if selected_entry is not None:
-                    return self._enqueue_entry(selected_entry)
+                    return self._enqueue_entry(selected_entry, on_finished=on_finished)
 
             # Fallback to persistent entries if not found in memory (or memory read failed)
             persistent_entries: Optional[List[HistoryEntry]] = None
@@ -207,7 +207,7 @@ class TranscriptReinsertionService:
             if persistent_entries:
                 selected_entry = next((e for e in persistent_entries if e.id == entry_id), None)
                 if selected_entry is not None:
-                    return self._enqueue_entry(selected_entry)
+                    return self._enqueue_entry(selected_entry, on_finished=on_finished)
 
             if persistent_error or memory_error:
                 return ReinsertionResult(
@@ -225,7 +225,7 @@ class TranscriptReinsertionService:
                 error_message=f"Entry '{entry_id}' not found in history.",
             )
 
-    def _enqueue_entry(self, entry: HistoryEntry) -> ReinsertionResult:
+    def _enqueue_entry(self, entry: HistoryEntry, *, on_finished: Callable[[str], None] | None = None) -> ReinsertionResult:
         """
         Helper to enqueue a resolved entry into TextInjectionQueue and record attempts on failure.
         Must be called while holding self._lock.
@@ -242,8 +242,10 @@ class TranscriptReinsertionService:
         try:
             entry_copy = copy.deepcopy(entry)
             manual_enqueue = getattr(self.injection_queue, 'enqueue_manual', None)
-            accepted = (manual_enqueue(entry_copy) if manual_enqueue
-                        else self.injection_queue.enqueue(entry_copy))
+            if on_finished is not None:
+                accepted = manual_enqueue is not None and manual_enqueue(entry_copy, on_finished=on_finished)
+            else:
+                accepted = manual_enqueue(entry_copy) if manual_enqueue else self.injection_queue.enqueue(entry_copy)
         except Exception as ex:
             logger.exception("Unexpected exception during enqueue for entry %s: %s", entry.id, ex)
             try:

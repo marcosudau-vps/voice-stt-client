@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication
 from voice_stt_client.core.v2_runtime import V2Runtime
 from voice_stt_client.core.v2_controls import ControlSlot, plan_control
 from voice_stt_client.core.controller import CommandResult
+from voice_stt_client.core.reinsertion import ReinsertionStatus
 from voice_stt_client.core.settings_service import SettingsError
 from voice_stt_client.core.settings_ui_service import apply_context
 from voice_stt_client.core.observability.ingress import NULL_INGRESS
@@ -219,7 +220,28 @@ class V2CoreBridge(CoreBridge):
     def reinsert_entry(self, entry_id, *, done=None):
         if done is None:
             return super().reinsert_entry(entry_id)
-        return self._submit_sync('reinsert_entry', lambda runtime: runtime.reinsert_entry(entry_id), done=done)
+        async def reinsert(runtime):
+            loop = asyncio.get_running_loop()
+            finished = loop.create_future()
+
+            def settle(status):
+                if not finished.done():
+                    finished.set_result(status)
+
+            def complete(status):
+                if not loop.is_closed():
+                    loop.call_soon_threadsafe(settle, status)
+
+            admission = runtime.reinsert_entry(entry_id, on_finished=complete)
+            if admission.status is not ReinsertionStatus.QUEUED:
+                return CommandResult(False, admission.status.value)
+            try:
+                status = await asyncio.wait_for(finished, 20)
+            except TimeoutError:
+                return CommandResult(False, 'outcome_unknown')
+            return CommandResult(status == 'command_sent', status)
+
+        return self._submit_call('reinsert_entry', reinsert, done=done)
 
     def delete_history_entry(self, entry_id, *, done=None):
         return self._submit_sync('delete_history_entry', lambda runtime: runtime.delete_history_entry(entry_id),

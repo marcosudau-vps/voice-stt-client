@@ -432,8 +432,8 @@ class V2Runtime:
     def reinsert_last(self):
         return self.reinsertion.reinsert_last()
 
-    def reinsert_entry(self, entry_id):
-        return self.reinsertion.reinsert_entry(entry_id)
+    def reinsert_entry(self, entry_id, *, on_finished=None):
+        return self.reinsertion.reinsert_entry(entry_id, on_finished=on_finished)
 
     def get_recent_entries(self, limit=10):
         return tuple(self.reinsertion.get_recent_entries(limit))

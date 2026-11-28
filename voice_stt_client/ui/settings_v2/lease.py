@@ -196,10 +196,10 @@ class SettingsLease(QObject):
         self._runtime_session = (generation, session_id)
         # A profile apply may itself be reconnecting. Let that exact request
         # finish; its result must still match the current runtime context.
-        self._revoke_admin()
+        self.revoke_admin()
         self._invalidate_view("connection_changed")
 
-    def _revoke_admin(self) -> None:
+    def revoke_admin(self) -> None:
         revoke = getattr(self._bridge, "revoke_admin", None)
         if revoke is not None:
             revoke()
@@ -210,7 +210,7 @@ class SettingsLease(QObject):
         if self._pending[2] in self.RECOVERABLE_STEPS:
             self._end_request("timeout")
         else:
-            self._revoke_admin()
+            self.revoke_admin()
             self._invalidate_view("timeout")
 
     def _set_available(self, available: bool, reason: str) -> None:

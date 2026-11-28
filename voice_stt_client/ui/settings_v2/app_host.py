@@ -6,7 +6,6 @@ from typing import Sequence
 
 from PySide6.QtCore import QObject, QTimer
 
-from voice_stt_client.core.reinsertion import ReinsertionStatus
 from voice_stt_client.core.settings_integration.host_port import (
     HostCapabilities, LocalApplyOutcome, MicrophoneTestOutcome,
 )
@@ -22,7 +21,7 @@ class V2ApplicationHostPort(QObject):
         self.capabilities = HostCapabilities(diagnostics_status=True)
         self._apply_done = None
         self._diagnostics_done = None
-        self._devices_pending = self._history_pending = False
+        self._devices_pending = self._history_pending = self._reinsert_pending = False
         self._mic_finish = None
         self._mic_timer = QTimer(self)
         self._mic_timer.setSingleShot(True)
@@ -141,8 +140,18 @@ class V2ApplicationHostPort(QObject):
         return True
 
     def reinsert_history_entry(self, entry_id, done) -> bool:
-        return self.bridge.reinsert_entry(entry_id, done=lambda result: done(
-            getattr(result, "status", None) == ReinsertionStatus.QUEUED))
+        if self._reinsert_pending:
+            return False
+
+        def received(result):
+            self._reinsert_pending = False
+            done(result.status)
+
+        self._reinsert_pending = True
+        if not self.bridge.reinsert_entry(entry_id, done=received):
+            self._reinsert_pending = False
+            return False
+        return True
 
     def delete_history_entry(self, entry_id, done) -> bool:
         return self.bridge.delete_history_entry(entry_id, done=lambda result: done(result is True))

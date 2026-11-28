@@ -18,8 +18,8 @@ import sys
 import threading
 import time
 import uuid
-from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from dataclasses import dataclass, field
+from typing import Callable, List, Optional, Tuple
 
 from voice_stt_client.core.config import AppConfig
 from voice_stt_client.core.history import TranscriptHistoryManager, HistoryEntry
@@ -125,6 +125,7 @@ class InjectionJob:
     text: str
     timestamp: float
     attempt_id: str | None = None
+    on_finished: Callable[[str], None] | None = field(default=None, repr=False, compare=False)
 
 # -------------------------------------------------------------------
 # Windows Backend Abstraction
@@ -529,7 +530,8 @@ class TextInjectionQueue:
             logger.info("Enqueued job %s for entry %s", job.job_id, job.entry_id)
             return True
 
-    def enqueue_reserved(self, entry: HistoryEntry, *, source: str = 'automatic') -> bool:
+    def enqueue_reserved(self, entry: HistoryEntry, *, source: str = 'automatic',
+                         on_finished: Callable[[str], None] | None = None) -> bool:
         """Serialize reservation and queue admission before any Clipboard I/O."""
         with self._lock:
             self.last_error = None
@@ -540,11 +542,12 @@ class TextInjectionQueue:
             if attempt is None:
                 self.last_error = 'injection_reservation_failed'
                 return False
-            self._queue.put(InjectionJob(uuid.uuid4().hex, entry.id, entry.text, time.time(), attempt.id))
+            self._queue.put(InjectionJob(uuid.uuid4().hex, entry.id, entry.text, time.time(), attempt.id,
+                                         on_finished=on_finished))
             return True
 
-    def enqueue_manual(self, entry: HistoryEntry) -> bool:
-        return self.enqueue_reserved(entry, source='manual')
+    def enqueue_manual(self, entry: HistoryEntry, *, on_finished: Callable[[str], None] | None = None) -> bool:
+        return self.enqueue_reserved(entry, source='manual', on_finished=on_finished)
 
     def is_running(self) -> bool:
         """Checks if the worker thread is currently running and active."""
@@ -649,6 +652,12 @@ class TextInjectionQueue:
                             )
                     except Exception as ex:
                         logger.exception("Failed to write status to history for entry %s: %s", job.entry_id, ex)
+
+                    if job.on_finished is not None:
+                        try:
+                            job.on_finished(status)
+                        except Exception:
+                            logger.warning("Could not deliver the completion of an injection job.")
 
                     logger.info(
                         "Job %s finished. Entry: %s. Length: %d. Status: %s. Phase: %s. HWND: %s. PID: %s. Seq: %s. Events: %s.",

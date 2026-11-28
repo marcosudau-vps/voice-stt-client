@@ -251,10 +251,18 @@ class HistoryElement(ElementWidget):
         if entry_id is None:
             self.status.setText("Bitte einen Eintrag wählen.")
             return
-        self.status.setText("Einfügeversuch wird vorbereitet …")
-        if not self.services.reinsert(entry_id, lambda ok: self.status.setText(
-                "Einfügeversuch steht in der Warteschlange." if ok else "Einfügeversuch konnte nicht gestartet werden.")):
-            self.status.setText("Erneutes Einfügen nicht verfügbar.")
+        def finished(status):
+            text = {
+                "command_sent": "Einfügebefehl an Windows gesendet.",
+                "entry_not_found": "Verlaufseintrag wurde nicht gefunden.",
+                "skipped": "Einfügen übersprungen. Bitte Zielanwendung prüfen.",
+                "outcome_unknown": "Ergebnis des Einfügeversuchs konnte nicht bestätigt werden.",
+            }.get(status, "Erneutes Einfügen fehlgeschlagen.")
+            self.status.setText(text)
+
+        self.status.setText("Einfügeversuch läuft …")
+        if not self.services.reinsert(entry_id, finished):
+            self.status.setText("Einfügeversuch bereits aktiv oder derzeit nicht verfügbar.")
 
     def _delete(self) -> None:
         entry_id = self._selected()
