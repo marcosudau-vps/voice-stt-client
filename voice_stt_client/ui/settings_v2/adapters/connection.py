@@ -1,0 +1,146 @@
+"""Server connection (AP-04A): ServerConnectionEditor + explicit test/apply.
+
+``target`` shows the configured endpoint (``AppConfig.server.url``). Editing
+never changes anything; only the explicit DSW actions do:
+
+* ``test``  -> ``V2CoreBridge.test_server_candidate`` (non-destructive);
+* ``apply`` -> ``V2CoreBridge.switch_server`` with the current ApplyContext
+  and, if a dictation or result drain is open, an explicit user decision.
+
+A successful switch changes the server origin: the page then rebuilds the
+settings lease and sends ``ContextChanged`` to the server-bound adapters.
+Unclear outcomes are reported as unknown (the session reads back).
+"""
+from __future__ import annotations
+
+from typing import Any, Callable, Optional
+from urllib.parse import urlsplit
+
+from dynamic_settings import ActionResult, AdapterDescription, KeyMeta, WriteStatus
+from dynamic_settings.widgets import ConnectionInputError, compose_url
+
+from voice_stt_client.core.settings_integration.coordinator import OutcomeUnclear
+from voice_stt_client.core.settings_integration.outcomes import message
+
+from ..catalog import split_server_url
+from .base import PageAdapter, chain, rejected
+
+SCHEMES = ("wss", "ws")
+PROBE_TEXT = {
+    "ready": "Server erreichbar und kompatibel. Noch nichts gewechselt.",
+    "invalid_candidate": "Ungültige Serveradresse.",
+    "unreachable": "Server nicht erreichbar.",
+    "not_live": "Server antwortet, ist aber nicht betriebsbereit (live).",
+    "not_ready": "Server ist noch nicht bereit.",
+    "protocol_incompatible": "Server spricht ein inkompatibles Protokoll.",
+    "metadata_invalid": "Servermetadaten sind ungültig.",
+    "profile_repair_required": "Profilwerte wären auf diesem Server nicht gültig; erst korrigieren.",
+    "core_unavailable": "Client-Kern nicht verfügbar.",
+    "cancelled": "Test abgebrochen.",
+}
+SWITCH_TEXT = {
+    "switched": "Server gewechselt und gespeichert.",
+    "same_server": "Gleicher Server – Verbindung neu aufgebaut.",
+    "invalid_candidate": "Ungültige Serveradresse; nichts geändert.",
+    "candidate_rejected": "Server abgelehnt (Test fehlgeschlagen); nichts geändert.",
+    "profile_repair_required": "Profilwerte wären auf diesem Server nicht gültig; nichts geändert.",
+    "apply_context_changed": message("apply_context_changed"),
+    "activation_choice_required": message("activation_choice_required"),
+    "drain_choice_required": message("drain_choice_required"),
+    "drain_pending_retry": "Ergebnisse stehen noch aus; nichts gewechselt. Später erneut übernehmen.",
+    "activation_close_rejected": message("activation_close_rejected"),
+    "deferred": message("deferred"),
+    "settings_busy": message("settings_busy"),
+    "server_switch_in_progress": message("server_switch_in_progress"),
+    "invalid_choice": "Ungültige Entscheidung; nichts geändert.",
+    "rolled_back": "Wechsel fehlgeschlagen und zurückgerollt; der bisherige Server bleibt aktiv.",
+    "core_unavailable": message("core_unavailable"),
+}
+# End states whose effect cannot be stated safely without reading back.
+UNCLEAR_SWITCH = {"rollback_failed", "cancelled"}
+
+
+def candidate_url(value: Any) -> tuple[str, str]:
+    """(base_url, route) from the editor value, or ValueError (no request)."""
+    if not isinstance(value, dict) or set(value) != {"address", "endpoint"}:
+        raise ValueError("connection value")
+    try:
+        url = compose_url(value["address"], value["endpoint"], schemes=SCHEMES, default_scheme="wss")
+    except ConnectionInputError as error:
+        raise ValueError(str(error)) from None
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}", parts.path or "/ws/v2"
+
+
+class ConnectionAdapter(PageAdapter):
+    def __init__(self, coordinator, host, *, decide: Callable, on_switched: Optional[Callable[[Any], None]] = None):
+        super().__init__("connection", coordinator)
+        self.host = host
+        self.decide = decide
+        self.on_switched = on_switched
+
+    def refresh(self, config, *, emit: bool = True) -> None:
+        self.publish([self.make_report("target", effective=split_server_url(config.server.url))], emit=emit)
+
+    def describe(self):
+        return AdapterDescription(keys={"target": KeyMeta("connection", writable=True)}, complete=True)
+
+    def write(self, changes):
+        # Only the explicit actions change the connection.
+        return rejected(changes, "Verbindung wird nur über „Übernehmen“ gewechselt.", WriteStatus.REJECTED)
+
+    def invoke(self, action, params):
+        if action not in ("test", "apply"):
+            return super().invoke(action, params)
+        try:
+            base, route = candidate_url(params.get("value"))
+        except ValueError as error:
+            return ActionResult(False, str(error) or "Ungültige Serveradresse.")
+        start = self._start_test if action == "test" else self._start_switch
+        future = self.coordinator.submit(f"connection.{action}", lambda completion: start(completion, base, route))
+        return chain(future, lambda result: result)
+
+    # -- GUI thread (jobs) ---------------------------------------------------------------
+    def _start_test(self, completion, base: str, route: str) -> None:
+        def done(result) -> None:
+            status = getattr(result, "status", "core_unavailable")
+            text = PROBE_TEXT.get(status, "Test fehlgeschlagen.")
+            repairs = getattr(result, "repairs", ())
+            if repairs:
+                text += " Nicht übertragbar: " + ", ".join(str(r) for r in repairs)
+            completion.resolve(ActionResult(bool(getattr(result, "success", False)), text))
+
+        if not self.host.test_server_candidate(base, route, done):
+            completion.resolve(ActionResult(False, message("core_unavailable")))
+
+    def _start_switch(self, completion, base: str, route: str) -> None:
+        context = self.host.server_switch_context()
+        if context is None:
+            completion.resolve(ActionResult(False, message("not_connected")))
+            return
+
+        def run(plan) -> None:
+            if plan is None:
+                completion.resolve(ActionResult(False, message("decision_cancelled")))
+                return
+            choice, drain = plan
+
+            def done(result) -> None:
+                status = getattr(result, "status", "core_unavailable")
+                if status in UNCLEAR_SWITCH:
+                    completion.fail(OutcomeUnclear("connection_changed"))
+                    return
+                success = bool(getattr(result, "success", False))
+                if success:
+                    self.refresh(self.host.current_config())
+                    if self.on_switched is not None:
+                        self.on_switched(result)
+                completion.resolve(ActionResult(success, SWITCH_TEXT.get(status, "Wechsel nicht durchgeführt.")))
+
+            if not self.host.switch_server(base, route, context=context, choice=choice, drain_choice=drain, done=done):
+                completion.resolve(ActionResult(False, message("core_unavailable")))
+
+        if context.activation_id or context.drain_ids:
+            self.decide(context, run)
+        else:
+            run((None, None))

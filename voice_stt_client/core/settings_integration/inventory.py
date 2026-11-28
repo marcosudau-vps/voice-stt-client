@@ -1,0 +1,169 @@
+"""Inventory of every real setting/action source the settings page must cover.
+
+The inventory is *derived* from the client's actual authorities -- the local
+``SettingDefinition`` tuples, ``ControlConfig``, ``V2Profile`` trigger flags,
+the V2 session/server key sets of ``settings_service`` and the feedback event
+catalogue of AP-04B. It holds no values, defaults or constraints of its own.
+
+``check_bindings`` compares an explicit binding resource (the page's
+``catalog_bindings.json``) with this inventory, so a field can neither be lost
+silently nor be bound to a source that does not exist.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, fields
+from typing import Iterable, Mapping
+
+from voice_stt_client.core.logging_settings_metadata import ALL_SETTING_DEFINITIONS
+from voice_stt_client.core.settings_metadata import SettingDefinition
+from voice_stt_client.core.settings_service import (
+    NA_KEYS, SERVER_DEFAULT_KEYS, SESSION_KEYS, SUPPRESSION_KEYS, UNSUPPORTED_SESSION,
+)
+from voice_stt_client.core.v2_controls import ControlConfig
+
+# Prefixes the V2 local dialog never shows (``SettingsDialog(v2_local=True)``):
+# their authority moved to the V2 profile/session/server or they are V1 paths
+# that must not be revived.
+V1_ONLY_PREFIXES = ("session.", "dictation_window.", "hotkey.", "server.")
+
+# Local definitions whose authority is the shared feedback candidate (S04):
+# the sound part of FeedbackConfig. Edited together with event sounds and LED
+# rules, applied through the same local apply path.
+FEEDBACK_LOCAL_PATHS = (
+    "feedback.sounds_enabled", "feedback.wake_word_sound", "feedback.start_sound",
+    "feedback.stop_sound", "feedback.complete_sound", "feedback.cancel_sound",
+    "feedback.warning_sound", "feedback.error_sound", "feedback.timeout_tick_sound",
+)
+
+PROFILE_FLAGS = ("manual", "wake_word")
+
+# Actions of the previous V2 dialog composition (V2SettingsDialog + local
+# SettingsDialog(v2_local=True)) and the AP-04A server-switch port.
+LEGACY_ACTIONS = {
+    "load": "V2SettingsDialog: Serverwerte und Katalog neu laden",
+    "verify": "V2SettingsDialog: Admin-Key prüfen",
+    "load_credential": "V2SettingsDialog: Gespeicherten Key laden",
+    "delete_credential": "V2SettingsDialog: Gespeicherten Key löschen",
+    "patch_server": "V2SettingsDialog: Serverdefaults ändern",
+    "apply_profile": "V2SettingsDialog: Trigger und Sessionwünsche übernehmen",
+    "profile_repair": "V2SettingsDialog: Migrationskorrektur bestätigen",
+    "local_apply": "SettingsDialog: Übernehmen (lokale Einstellungen)",
+    "history_refresh": "SettingsDialog/Verlauf: Aktualisieren",
+    "history_reinsert": "SettingsDialog/Verlauf: Erneut einfügen",
+    "history_delete": "SettingsDialog/Verlauf: Eintrag löschen",
+    "history_clear": "SettingsDialog/Verlauf: Alles löschen",
+    "microphone_test": "SettingsDialog/Geräte: Mikrofon 3 Sekunden testen",
+    "audio_devices": "V2DesktopApplication: dynamische Audiogeräteliste",
+    "led_reconnect": "SettingsDialog/Geräte: ReSpeaker neu verbinden",
+    "show_logs": "SettingsDialog/Logging: Logs anzeigen",
+    "clear_diagnostics": "SettingsDialog/Logging: Diagnosehistorie löschen",
+    "reconnect_server": "V2DesktopApplication.reconnect_server",
+    "test_server_candidate": "AP-04A V2CoreBridge.test_server_candidate",
+    "switch_server": "AP-04A V2CoreBridge.switch_server",
+}
+
+
+@dataclass(frozen=True)
+class SourceItem:
+    """One required source, independent of how the page presents it."""
+    kind: str      # local | control | profile | session | admin | connection | feedback | action
+    ref: str       # path, field or protocol key
+    adapter: str   # local | profile | admin | connection | feedback | app
+    authority: str
+    writable: str  # human readable write rule (no value)
+
+
+def local_definitions() -> tuple[SettingDefinition, ...]:
+    """Exactly the 35 local definitions of the V2 local dialog."""
+    return tuple(
+        definition for definition in ALL_SETTING_DEFINITIONS
+        if definition.show_in_dialog and not definition.path.startswith(V1_ONLY_PREFIXES)
+    )
+
+
+def control_fields() -> tuple[str, ...]:
+    return tuple(field.name for field in fields(ControlConfig))
+
+
+def source_inventory() -> tuple[SourceItem, ...]:
+    items: list[SourceItem] = []
+    for definition in local_definitions():
+        feedback = definition.path in FEEDBACK_LOCAL_PATHS
+        items.append(SourceItem(
+            "local", definition.path, "feedback" if feedback else "local",
+            "AppConfig + SettingDefinition (core/settings_metadata.py)"
+            if not definition.path.startswith("logging.observability.")
+            else "AppConfig + LOGGING_SETTING_DEFINITIONS",
+            f"lokal, ApplyPolicy {definition.apply_policy.value}"))
+    for name in control_fields():
+        items.append(SourceItem("control", name, "profile", "V2Profile.controls / ControlConfig",
+                                "Profilkandidat über SettingsUISession.apply_profile"))
+    for name in PROFILE_FLAGS:
+        items.append(SourceItem("profile", name, "profile", "V2Profile",
+                                "Profilkandidat über SettingsUISession.apply_profile"))
+    for key in SESSION_KEYS:
+        if key in NA_KEYS:
+            rule = "Profilwunsch (desired_settings), session settings.patch bei Verbindung"
+        elif key in UNSUPPORTED_SESSION:
+            rule = "nur lesbar (nicht einzeln startbar, Serverdefault)"
+        elif key in SUPPRESSION_KEYS:
+            rule = "nur lesbar (Laufzeitautorität trigger_suppression.set)"
+        else:
+            rule = "Profilwunsch (wake_word_ids), nächste Verbindung"
+        items.append(SourceItem("session", key, "profile", "Serverschema + SettingsReport", rule))
+    for key in SERVER_DEFAULT_KEYS:
+        items.append(SourceItem("admin", key, "admin", "Serverschema + /api/v2/settings/server",
+                                "Admin: verify/patch_server nach bestätigter Prüfung"))
+    items.append(SourceItem("connection", "server.url", "connection", "AppConfig.server.url + AP-04A",
+                            "explizit: test_server_candidate / switch_server"))
+    items.append(SourceItem("feedback", "feedback_mappings.events[*].sound", "feedback",
+                            "FeedbackMappingConfig (AP-04B FeedbackSoundDraft)", "gemeinsamer Feedback-Kandidat"))
+    items.append(SourceItem("feedback", "feedback_mappings.events[*].led", "feedback",
+                            "FeedbackMappingConfig über LEFX FeedbackDocument", "gemeinsamer Feedback-Kandidat"))
+    for name, origin in LEGACY_ACTIONS.items():
+        items.append(SourceItem("action", name, "app", origin, "Aktion"))
+    return tuple(items)
+
+
+def required_refs() -> dict[str, set[str]]:
+    result: dict[str, set[str]] = {}
+    for item in source_inventory():
+        result.setdefault(item.kind, set()).add(item.ref)
+    return result
+
+
+def binding_ref(entry: Mapping) -> tuple[str, str] | None:
+    """(kind, ref) a binding entry claims, or None for page-only info entries."""
+    source = entry.get("source")
+    if not isinstance(source, Mapping):
+        return None
+    kind = source.get("kind")
+    ref = source.get("ref")
+    if not isinstance(kind, str) or not isinstance(ref, str):
+        return None
+    return kind, ref
+
+
+def check_bindings(entries: Mapping[str, Mapping]) -> tuple[list[tuple[str, str]], list[str]]:
+    """(missing source items, unknown/duplicate binding IDs) – both must be empty."""
+    required = required_refs()
+    seen: dict[tuple[str, str], str] = {}
+    bad: list[str] = []
+    for entry_id, entry in entries.items():
+        claim = binding_ref(entry)
+        if claim is None:
+            continue
+        kind, ref = claim
+        if ref not in required.get(kind, set()) or claim in seen:
+            bad.append(entry_id)
+            continue
+        seen[claim] = entry_id
+    missing = sorted((kind, ref) for kind, refs in required.items() for ref in refs if (kind, ref) not in seen)
+    return missing, bad
+
+
+def bound_entry_ids(entries: Mapping[str, Mapping], kinds: Iterable[str]) -> dict[str, str]:
+    """{source ref: entry id} for the given kinds."""
+    wanted = set(kinds)
+    return {claim[1]: entry_id for entry_id, entry in entries.items()
+            if (claim := binding_ref(entry)) is not None and claim[0] in wanted}

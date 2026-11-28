@@ -1,0 +1,318 @@
+"""Server defaults (admin) through the settings lease.
+
+* Permission ``server_admin`` (DSW auth mode ``credentials``) is granted only
+  by a confirmed ``verify`` -- never by a view flag alone. A later view whose
+  ``admin_verified`` is false, a 401/403 answer or a context change revokes it.
+* ``revoke`` (DSW lock) rebuilds the lease: the old ``SettingsUISession``
+  with its in-memory key is invalidated. The saved key is never deleted
+  implicitly; deleting is the explicit, confirmed action ``delete_credential``.
+* The saved key is used by authenticating with ``SAVED_KEY``: the adapter
+  then runs ``load_credential`` and ``verify`` without the key ever reaching
+  the page.
+* ``patch_server`` is one request per submission; ms values are converted
+  exactly, ``lessThanKeys`` are checked on the full server candidate.
+"""
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+from dynamic_settings import (
+    UNSET, ActionResult, AdapterDescription, AuthResult, ChoicesChanged, KeyMeta, MetadataChanged, Option,
+    PermissionChanged, WriteResult, WriteStatus,
+)
+
+from voice_stt_client.core.settings_integration.outcomes import Outcome, classify, message
+from voice_stt_client.core.settings_integration.values import thaw
+from voice_stt_client.core.settings_service import SERVER_DEFAULT_KEYS, SettingsError
+
+from .base import PageAdapter, chain, rejected, status_of
+from .profile import wake_options
+from .server_values import describe_value, effect_text, key_meta, less_than_conflict, to_page, to_protocol
+
+SCOPE = "server_admin"
+SAVED_KEY = "\x00saved-credential\x00"  # sentinel, never a valid key (contains NUL)
+REMEMBER_KEY, STATUS_KEY = "remember_key", "status"
+
+
+class AdminAdapter(PageAdapter):
+    STATUS_REPORT_KEYS = ("status",)
+
+    def __init__(self, coordinator, lease, *, expected: Mapping[str, str]):
+        super().__init__("admin", coordinator)
+        self.lease = lease
+        self.expected = dict(expected)
+        self._view = None
+        self._schema_id = None
+        self._catalog_revision = None
+        self._granted = False
+        self._remember = False
+        self._note = ""
+
+    # -- GUI thread -------------------------------------------------------------------
+    def take_view(self, view, *, emit: bool = True) -> None:
+        with self.lock:
+            previous, self._view = self._view, view
+        schema_id = (view.origin, tuple(sorted(view.schema)))
+        if schema_id != self._schema_id:
+            self._schema_id = schema_id
+            if emit:
+                self.emit(MetadataChanged())
+        if view.settings.catalog_revision != self._catalog_revision:
+            self._catalog_revision = view.settings.catalog_revision
+            if emit:
+                self.emit(ChoicesChanged("wakewords"))
+        if self._granted and not view.admin_verified:
+            self._granted = False
+            if emit:
+                self.emit(PermissionChanged(SCOPE, False, message("admin_check_required")))
+        self.publish(self._reports(view), emit=emit)
+
+    def context_changed(self) -> None:
+        """Origin changed (server switch): permission and key end with the old lease."""
+        with self.lock:
+            self._granted = False
+            self._view = None
+
+    def view(self):
+        with self.lock:
+            return self._view
+
+    def _reports(self, v) -> list:
+        reports = []
+        for key in SERVER_DEFAULT_KEYS:
+            definition = v.schema.get(key)
+            if definition is None:
+                reports.append(self.make_report(key, available=False, message_text=message("unsupported_key")))
+                continue
+            try:
+                requested = to_page(definition, v.server_requested.get(key)) if key in v.server_requested else UNSET
+                effective = to_page(definition, v.server_effective.get(key)) if key in v.server_effective else UNSET
+                default = to_page(definition, definition.default_value)
+            except ValueError:
+                reports.append(self.make_report(key, available=False, message_text="Wert nicht exakt darstellbar."))
+                continue
+            if requested is UNSET and effective is UNSET:
+                reports.append(self.make_report(key, available=False, message_text="Serverwert nicht gemeldet."))
+                continue
+            pending = effective is UNSET or (requested is not UNSET and thaw(requested) != thaw(effective))
+            reports.append(self.make_report(
+                key, effective=effective, requested=requested, default=default,
+                effective_from=effect_text(definition) if pending else "",
+                message_text=f"Serverrevision {describe_value(v.settings.server_revision)} · Schema-Startwert "
+                             f"{describe_value(default)}"))
+        reports.append(self.make_report(REMEMBER_KEY, effective=self._remember))
+        reports.append(self.make_report(STATUS_KEY, effective=self._status_text(v)))
+        return reports
+
+    def _status_text(self, v) -> str:
+        parts = ["Admin-Key geprüft." if v.admin_verified else "Gesperrt – Admin-Key prüfen.",
+                 "Key im Credential Manager gespeichert." if v.credential_saved
+                 else "Keine bestätigte dauerhafte Speicherung.",
+                 f"Ziel: {v.credential_target}"]
+        if self._note:
+            parts.append(self._note)
+        return " ".join(parts)
+
+    def _set_note(self, text: str) -> None:
+        self._note = text
+        v = self.view()
+        if v is not None:
+            self.publish([self.make_report(STATUS_KEY, effective=self._status_text(v))])
+
+    # -- worker threads ---------------------------------------------------------------------
+    def describe(self):
+        v = self.view()
+        keys = {REMEMBER_KEY: KeyMeta("bool", writable=True), STATUS_KEY: KeyMeta("string", writable=False)}
+        if v is None:
+            return AdapterDescription(keys=keys, complete=False)
+        for key in SERVER_DEFAULT_KEYS:
+            definition = v.schema.get(key)
+            if definition is None:
+                continue
+            choices = {"wakeWord.globalDisabledIds": "wakewords", "wakeWord.inferenceBackend": "inference_backends"}
+            meta = key_meta(definition, self.expected[key], writable=True, permission=SCOPE,
+                            default=to_page(definition, definition.default_value), choices_list=choices.get(key))
+            if meta is not None:
+                keys[key] = meta
+        return AdapterDescription(keys=keys, complete=True)
+
+    def choices(self, list_name):
+        v = self.view()
+        if list_name == "wakewords":
+            options = wake_options(v)
+            listed = {o.value for o in options}
+            disabled = list(v.server_requested.get("wakeWord.globalDisabledIds", ())) if v is not None else []
+            options.extend(Option(item, item, available=False, unavailable_reason="ID fehlt im Serverkatalog")
+                           for item in disabled if item not in listed)
+            return options
+        if list_name == "inference_backends":
+            definition = v.schema.get("wakeWord.inferenceBackend") if v is not None else None
+            if definition is None:
+                return []
+            raw = thaw(definition.constraints)
+            return [Option(value, str(value)) for value in raw.get("allowedValues", raw.get("allowed", ()))]
+        return super().choices(list_name)
+
+    def authenticate(self, scope, credentials):
+        if scope != SCOPE:
+            return AuthResult(False, "Unbekannter Berechtigungsbereich")
+        secret = credentials.get("key")
+        key = secret.reveal() if hasattr(secret, "reveal") else secret
+        if not isinstance(key, str) or not key:
+            return AuthResult(False, message("admin_key_required"))
+        saved = key == SAVED_KEY
+        remember = self._remember and not saved
+        # The key lives only in this job's closure until the verify request
+        # has handed it to the existing SettingsUISession (never stored here).
+        job_key = None if saved else key
+
+        def start(completion) -> None:
+            self._start_verify(completion, job_key, saved, remember)
+
+        future = self.coordinator.submit("admin.verify", start)
+        return chain(future, lambda result: result,
+                     lambda error: AuthResult(False, message(getattr(error, "code", "settings_operation_failed"))))
+
+    def revoke(self, scope):
+        if scope != SCOPE:
+            return None
+        self._granted = False
+        return chain(self.lease.rebuild(), lambda reply: None, lambda error: None)
+
+    def write(self, changes):
+        local = [c for c in changes if c.key == REMEMBER_KEY]
+        server = [c for c in changes if c.key != REMEMBER_KEY]
+        results = []
+        for change in local:
+            if type(change.value) is not bool:
+                results.append(WriteResult(change.key, WriteStatus.REJECTED, message("invalid_type")))
+                continue
+            self._remember = change.value
+            report = self.make_report(REMEMBER_KEY, effective=change.value)
+            self.publish([report], emit=False)
+            results.append(WriteResult(change.key, WriteStatus.APPLIED,
+                                       "Gilt für die nächste erfolgreiche Prüfung.", report))
+        if not server:
+            return results
+        if results:
+            # Mixed batches do not happen with apply=immediate; keep them apart.
+            return results + rejected(server, "Bitte Serverdefaults getrennt übernehmen.")
+        return self._write_server(server)
+
+    def _write_server(self, changes):
+        v = self.view()
+        if v is None:
+            return rejected(changes, message("lease_unavailable"), WriteStatus.FAILED)
+        if any(c.key not in SERVER_DEFAULT_KEYS for c in changes):
+            return rejected(changes, message("unsupported_key"))
+        if not (self._granted and v.admin_verified):
+            return rejected(changes, message("admin_check_required"), WriteStatus.DENIED, self.current)
+        conflicts = self.check_revisions(changes)
+        if conflicts:
+            return [WriteResult(c.key, WriteStatus.CONFLICT if c.key in conflicts else WriteStatus.REJECTED,
+                                message("stale_revision") if c.key in conflicts
+                                else "Zusammen mit einem Konflikt eingereicht – nichts übernommen.",
+                                self.current(c.key)) for c in changes]
+        patch: dict[str, Any] = {}
+        for change in changes:
+            definition = v.schema.get(change.key)
+            if definition is None:
+                return rejected(changes, message("unsupported_key"))
+            try:
+                wire = to_protocol(definition, change.value)
+                definition.validate(wire)
+            except ValueError:
+                return rejected(changes, message("invalid_seconds"), report=self.current)
+            except SettingsError as error:
+                return rejected(changes, message(error.code), report=self.current)
+            patch[change.key] = wire
+        bundle = thaw(v.server_requested)
+        bundle.update(patch)
+        if less_than_conflict(v.schema, bundle):
+            return rejected(changes, message("cross_field_conflict"), report=self.current)
+        keys = [c.key for c in changes]
+        return self.submit("admin.patch_server", keys, lambda completion: self._start_patch(completion, patch, keys))
+
+    def invoke(self, action, params):
+        if action != "delete_credential":
+            return super().invoke(action, params)
+        future = self.coordinator.submit("admin.delete_credential", self._start_delete)
+        return chain(future, lambda result: result)
+
+    # -- GUI thread (jobs) --------------------------------------------------------------------
+    def _start_verify(self, completion, key, saved: bool, remember: bool) -> None:
+        def verified(reply) -> None:
+            view = reply.view
+            if view is not None:
+                self.take_view(view)
+            granted = reply.error is None and view is not None and view.admin_verified
+            if reply.error == "credential_store_unavailable" and view is not None and view.admin_verified:
+                granted = True
+                self._set_note(message("credential_store_unavailable"))
+            self._granted = granted
+            if granted:
+                completion.resolve(AuthResult(True, "Admin-Key geprüft."))
+            else:
+                completion.resolve(AuthResult(False, message(reply.error or "admin_check_required")))
+
+        def loaded(reply) -> None:
+            if reply.view is not None:
+                self.take_view(reply.view)
+            if reply.error is not None:
+                completion.resolve(AuthResult(False, message(reply.error)))
+                return
+            if not reply.view.credential_saved:
+                completion.resolve(AuthResult(False, "Für diesen Server ist kein Admin-Key gespeichert."))
+                return
+            if not self.lease.send("verify", {"key": None, "remember": False}, verified):
+                completion.resolve(AuthResult(False, message("lease_unavailable")))
+
+        if saved:
+            started = self.lease.send("load_credential", {}, loaded)
+        else:
+            started = self.lease.send("verify", {"key": key, "remember": remember}, verified)
+        if not started:
+            completion.resolve(AuthResult(False, message("lease_unavailable")))
+
+    def _start_patch(self, completion, patch: dict, keys) -> None:
+        def done(reply) -> None:
+            view = reply.view
+            if view is not None:
+                self.take_view(view)
+            if reply.error is None and view is not None:
+                completion.resolve([self._patched(view, key, patch[key]) for key in keys])
+                return
+            code = reply.error or "settings_operation_failed"
+            outcome = classify(code)
+            if outcome is Outcome.DENIED and self._granted:
+                self._granted = False
+                self.emit(PermissionChanged(SCOPE, False, message(code)))
+            completion.resolve([WriteResult(key, status_of(code), message(code), self.current(key)) for key in keys])
+
+        if not self.lease.send("patch_server", {"changes": dict(patch)}, done):
+            completion.resolve([WriteResult(key, WriteStatus.FAILED, message("lease_unavailable"), self.current(key))
+                                for key in keys])
+
+    def _patched(self, view, key, wire) -> WriteResult:
+        report = self.current(key)
+        confirmed = thaw(view.server_requested.get(key)) == wire
+        if not confirmed:
+            return WriteResult(key, WriteStatus.UNKNOWN, message("server_patch_not_confirmed"), report)
+        if thaw(view.server_effective.get(key)) == wire:
+            return WriteResult(key, WriteStatus.APPLIED, "Serverdefault übernommen.", report)
+        return WriteResult(key, WriteStatus.PENDING, report.effective_from if report else "später wirksam", report)
+
+    def _start_delete(self, completion) -> None:
+        def done(reply) -> None:
+            if reply.view is not None:
+                self.take_view(reply.view)
+            if reply.error is None:
+                if self._granted:
+                    self._granted = False
+                    self.emit(PermissionChanged(SCOPE, False, "Gespeicherter Key gelöscht – erneut prüfen."))
+                completion.resolve(ActionResult(True, "Gespeicherter Admin-Key gelöscht."))
+            else:
+                completion.resolve(ActionResult(False, message(reply.error)))
+
+        if not self.lease.send("delete_credential", {}, done):
+            completion.resolve(ActionResult(False, message("lease_unavailable")))
