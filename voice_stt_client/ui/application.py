@@ -67,6 +67,7 @@ EXIT_CONFIGURATION_INVALID = 7
 class DesktopApplication(QObject):
     """Own all Qt-side AP06 components in the QApplication thread."""
 
+    _dynamic_v2_tray_icon = False
     device_mute_changed = Signal(bool)
     diagnostics_history_cleared = Signal(bool, str)
     """The device's mute line moved. Emitted from the LED worker, handled here.
@@ -150,6 +151,7 @@ class DesktopApplication(QObject):
                 self.show_logs if observability_manager is not None else None
             ),
             parent=self,
+            dynamic_v2_icon=self._dynamic_v2_tray_icon,
         )
         self._led_watch = QTimer(self)
         self._led_watch.setInterval(10_000)
@@ -565,7 +567,7 @@ class DesktopApplication(QObject):
     def _on_fatal_error(self, message: str) -> None:
         logger.error("UI received fatal Core error: %s", message)
         self.tray.status_action.setText("Core-Fehler")
-        self.tray.tray.setIcon(create_status_icon(IndicatorColor.RED))
+        self.tray.set_fatal_icon()
         self.tray.tray.setToolTip(f"RealtimeSTT – Core-Fehler\n{message}")
         self.overlay.show_feedback(
             FeedbackPresentation(

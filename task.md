@@ -1,3 +1,9 @@
+## AP-TRAY_01 · Lokaler V2-Tray-Kandidat
+
+Der V2-Tray-Kreis verwendet das Kreisprofil der Dynamic Icon Engine 0.2.0. Pulse und
+Wiederherstellungsimpuls werden aus V2-Runtimeansicht und bestätigtem Feedback abgeleitet.
+Die Arbeitsakte mit Nachweisen und Wheel-Bezug liegt in `../arbeitsdateien/01_tray`.
+
 ## AP-04C_03 · Lokale Endintegration
 
 Das Hauptfenster verwendet eine eingebettete Einstellungen-Seite mit DSW 1.2.0 und LEFX 3.0.5. Die lokale Kandidatenversion ist 2.0.0. Der separate Nachweisordner AP-04C_03 führt die Commit- und Artefaktidentität, Prüfresultate und Freigabepunkte.

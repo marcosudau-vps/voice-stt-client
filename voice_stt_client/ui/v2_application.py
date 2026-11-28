@@ -32,6 +32,7 @@ from voice_stt_client.core.feedback_sound_editing import mapping_led_changed
 
 
 class V2DesktopApplication(DesktopApplication):
+    _dynamic_v2_tray_icon = True
     settings_apply_completed = Signal(bool, object, str)
 
     def __init__(self, application, config, instance_guard, *, bridge=None, log_settings=None, **kwargs):
@@ -157,6 +158,7 @@ class V2DesktopApplication(DesktopApplication):
     def _runtime_view(self, view):
         if view.generation < self._runtime_generation or self._shutting_down:
             return
+        self.tray.update_v2_runtime_view(view)
         self._runtime_generation, self._runtime_ready = view.generation, view.ready
         if self._overview_view is None or self._overview_view.scope != view.scope:
             self._overview_feedback = None
@@ -392,6 +394,7 @@ class V2DesktopApplication(DesktopApplication):
         self._observe.system('client.app.stopping', details={'started': bool(self._started)})
         self._report_lifecycle_stopping()
         self.output.close()
+        self.tray.dispose_v2_icon()
         self.main_window.hide(force=True)
         if self.log_controller is not None:
             self.log_controller.shutdown()
