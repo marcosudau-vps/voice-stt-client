@@ -71,80 +71,259 @@
         "ref": "audio.sample_rate"
       }
     },
-    "local.overlay.enabled": {
+    "local.v2_overlay.visible": {
       "type": "setting",
       "adapter": "local",
-      "key": "overlay.enabled",
+      "key": "v2_overlay.visible",
       "source": {
         "kind": "local",
-        "ref": "overlay.enabled"
+        "ref": "v2_overlay.visible"
       }
     },
-    "local.overlay.show_realtime_text": {
+    "local.v2_overlay.show_realtime_text": {
       "type": "setting",
       "adapter": "local",
-      "key": "overlay.show_realtime_text",
+      "key": "v2_overlay.show_realtime_text",
       "source": {
         "kind": "local",
-        "ref": "overlay.show_realtime_text"
+        "ref": "v2_overlay.show_realtime_text"
       }
     },
-    "local.overlay.position": {
+    "local.v2_overlay.appearance.circle_diameter": {
       "type": "setting",
       "adapter": "local",
-      "key": "overlay.position",
+      "key": "v2_overlay.appearance.circle_diameter",
       "source": {
         "kind": "local",
-        "ref": "overlay.position"
+        "ref": "v2_overlay.appearance.circle_diameter"
       }
     },
-    "local.overlay.opacity": {
+    "local.v2_overlay.appearance.expand_direction": {
       "type": "setting",
       "adapter": "local",
-      "key": "overlay.opacity",
+      "key": "v2_overlay.appearance.expand_direction",
       "source": {
         "kind": "local",
-        "ref": "overlay.opacity"
+        "ref": "v2_overlay.appearance.expand_direction"
       }
     },
-    "local.overlay.font_size": {
+    "local.v2_overlay.appearance.auto_flip": {
       "type": "setting",
       "adapter": "local",
-      "key": "overlay.font_size",
+      "key": "v2_overlay.appearance.auto_flip",
       "source": {
         "kind": "local",
-        "ref": "overlay.font_size"
+        "ref": "v2_overlay.appearance.auto_flip"
       }
     },
-    "local.overlay.font_family": {
+    "local.v2_overlay.appearance.panel_gap": {
       "type": "setting",
       "adapter": "local",
-      "key": "overlay.font_family",
+      "key": "v2_overlay.appearance.panel_gap",
       "source": {
         "kind": "local",
-        "ref": "overlay.font_family"
-      },
-      "datatype": "font"
+        "ref": "v2_overlay.appearance.panel_gap"
+      }
     },
-    "local.overlay.background_color": {
+    "local.v2_overlay.appearance.screen_margin": {
       "type": "setting",
       "adapter": "local",
-      "key": "overlay.background_color",
+      "key": "v2_overlay.appearance.screen_margin",
       "source": {
         "kind": "local",
-        "ref": "overlay.background_color"
+        "ref": "v2_overlay.appearance.screen_margin"
+      }
+    },
+    "local.v2_overlay.appearance.panel_width": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "v2_overlay.appearance.panel_width",
+      "source": {
+        "kind": "local",
+        "ref": "v2_overlay.appearance.panel_width"
+      }
+    },
+    "local.v2_overlay.appearance.visible_lines": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "v2_overlay.appearance.visible_lines",
+      "source": {
+        "kind": "local",
+        "ref": "v2_overlay.appearance.visible_lines"
+      }
+    },
+    "local.v2_overlay.appearance.text_flow": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "v2_overlay.appearance.text_flow",
+      "source": {
+        "kind": "local",
+        "ref": "v2_overlay.appearance.text_flow"
+      }
+    },
+    "local.v2_overlay.appearance.line_spacing": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "v2_overlay.appearance.line_spacing",
+      "source": {
+        "kind": "local",
+        "ref": "v2_overlay.appearance.line_spacing"
+      }
+    },
+    "local.v2_overlay.appearance.padding": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "v2_overlay.appearance.padding",
+      "source": {
+        "kind": "local",
+        "ref": "v2_overlay.appearance.padding"
+      }
+    },
+    "local.v2_overlay.appearance.font_family": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "v2_overlay.appearance.font_family",
+      "source": {
+        "kind": "local",
+        "ref": "v2_overlay.appearance.font_family"
+      }
+    },
+    "local.v2_overlay.appearance.font_size_pt": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "v2_overlay.appearance.font_size_pt",
+      "source": {
+        "kind": "local",
+        "ref": "v2_overlay.appearance.font_size_pt"
+      }
+    },
+    "local.v2_overlay.appearance.current_weight": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "v2_overlay.appearance.current_weight",
+      "source": {
+        "kind": "local",
+        "ref": "v2_overlay.appearance.current_weight"
+      }
+    },
+    "local.v2_overlay.appearance.older_weight": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "v2_overlay.appearance.older_weight",
+      "source": {
+        "kind": "local",
+        "ref": "v2_overlay.appearance.older_weight"
+      }
+    },
+    "local.v2_overlay.appearance.text_color": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "v2_overlay.appearance.text_color",
+      "source": {
+        "kind": "local",
+        "ref": "v2_overlay.appearance.text_color"
       },
       "datatype": "color"
     },
-    "local.overlay.text_color": {
+    "local.v2_overlay.appearance.older_text_opacity": {
       "type": "setting",
       "adapter": "local",
-      "key": "overlay.text_color",
+      "key": "v2_overlay.appearance.older_text_opacity",
       "source": {
         "kind": "local",
-        "ref": "overlay.text_color"
+        "ref": "v2_overlay.appearance.older_text_opacity"
+      }
+    },
+    "local.v2_overlay.appearance.panel_color": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "v2_overlay.appearance.panel_color",
+      "source": {
+        "kind": "local",
+        "ref": "v2_overlay.appearance.panel_color"
       },
       "datatype": "color"
+    },
+    "local.v2_overlay.appearance.panel_opacity": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "v2_overlay.appearance.panel_opacity",
+      "source": {
+        "kind": "local",
+        "ref": "v2_overlay.appearance.panel_opacity"
+      }
+    },
+    "local.v2_overlay.appearance.animations": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "v2_overlay.appearance.animations",
+      "source": {
+        "kind": "local",
+        "ref": "v2_overlay.appearance.animations"
+      }
+    },
+    "local.v2_overlay.appearance.theme": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "v2_overlay.appearance.theme",
+      "source": {
+        "kind": "local",
+        "ref": "v2_overlay.appearance.theme"
+      }
+    },
+    "local.v2_overlay.appearance.auto_open": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "v2_overlay.appearance.auto_open",
+      "source": {
+        "kind": "local",
+        "ref": "v2_overlay.appearance.auto_open"
+      }
+    },
+    "local.v2_overlay.appearance.auto_close": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "v2_overlay.appearance.auto_close",
+      "source": {
+        "kind": "local",
+        "ref": "v2_overlay.appearance.auto_close"
+      }
+    },
+    "local.v2_overlay.appearance.linger_s": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "v2_overlay.appearance.linger_s",
+      "source": {
+        "kind": "local",
+        "ref": "v2_overlay.appearance.linger_s"
+      }
+    },
+    "local.v2_overlay.appearance.interaction_timeout_s": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "v2_overlay.appearance.interaction_timeout_s",
+      "source": {
+        "kind": "local",
+        "ref": "v2_overlay.appearance.interaction_timeout_s"
+      }
+    },
+    "local.v2_overlay.appearance.max_segments": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "v2_overlay.appearance.max_segments",
+      "source": {
+        "kind": "local",
+        "ref": "v2_overlay.appearance.max_segments"
+      }
+    },
+    "local.v2_overlay.appearance.max_chars": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "v2_overlay.appearance.max_chars",
+      "source": {
+        "kind": "local",
+        "ref": "v2_overlay.appearance.max_chars"
+      }
     },
     "local.led.enabled": {
       "type": "setting",
@@ -421,6 +600,15 @@
       "source": {
         "kind": "control",
         "ref": "overlay_toggle_key"
+      }
+    },
+    "control.overlay_expand_key": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "control.overlay_expand_key",
+      "source": {
+        "kind": "control",
+        "ref": "overlay_expand_key"
       }
     },
     "control.enabled": {

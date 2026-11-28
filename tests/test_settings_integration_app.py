@@ -101,26 +101,26 @@ class AppHostCase(ChildQtCase):
 class AppHostTests(AppHostCase):
     def test_local_apply_uses_the_established_transaction_and_persists(self):
         from voice_stt_client.core.config import AppConfig
-        wanted = not self.desktop.config.overlay.enabled
-        self.session.edit("local.overlay.enabled", wanted)
+        wanted = not self.desktop.config.v2_overlay.visible
+        self.session.edit("local.v2_overlay.visible", wanted)
         report = self.submit()
-        self.assertIs(report.results["local.overlay.enabled"].status, self.WriteStatus.APPLIED, report.summary())
-        self.assertEqual(self.desktop.config.overlay.enabled, wanted)
-        self.assertEqual(AppConfig.load(self.path()).overlay.enabled, wanted)
-        self.assertIs(self.session.state("local.overlay.enabled").status, self.Status.CLEAN)
+        self.assertIs(report.results["local.v2_overlay.visible"].status, self.WriteStatus.APPLIED, report.summary())
+        self.assertEqual(self.desktop.config.v2_overlay.visible, wanted)
+        self.assertEqual(AppConfig.load(self.path()).v2_overlay.visible, wanted)
+        self.assertIs(self.session.state("local.v2_overlay.visible").status, self.Status.CLEAN)
 
     def test_busy_local_transaction_is_not_executed(self):
-        original = self.desktop.config.overlay.opacity
+        original = self.desktop.config.v2_overlay.appearance["panel_opacity"]
         self.desktop._pending_config = object()   # another local apply holds the slot
         try:
-            self.session.edit("local.overlay.opacity", 0.42)
+            self.session.edit("local.v2_overlay.appearance.panel_opacity", 0.42)
             report = self.submit()
         finally:
             self.desktop._pending_config = None
-        result = report.results["local.overlay.opacity"]
+        result = report.results["local.v2_overlay.appearance.panel_opacity"]
         self.assertIs(result.status, self.WriteStatus.FAILED)
         self.assertIn("noch angewendet", result.message)
-        self.assertEqual(self.desktop.config.overlay.opacity, original)
+        self.assertEqual(self.desktop.config.v2_overlay.appearance["panel_opacity"], original)
 
     def test_profile_apply_reaches_the_runtime_and_the_config_file(self):
         from voice_stt_client.core.config import AppConfig
@@ -129,6 +129,32 @@ class AppHostTests(AppHostCase):
         self.assertTrue(report.ok, report.summary())
         self.assertEqual(self.runtime.settings.profile.controls["secondary_key"], "Ctrl+Shift+F11")
         self.assertEqual(AppConfig.load(self.path()).v2_profile["controls"]["secondary_key"], "Ctrl+Shift+F11")
+
+    def test_overlay_expand_hotkey_registers_and_recovers_from_os_collision(self):
+        from voice_stt_client.core.config import AppConfig
+        key = "control.overlay_expand_key"
+        self.assertIsNone(self.session.state(key).display)
+        self.assertTrue(self.session.edit(key, "Ctrl+Shift+F11"))
+        self.assertTrue(self.submit().ok)
+        self.assertEqual(AppConfig.load(self.path()).v2_profile["controls"]["overlay_expand_key"], "Ctrl+Shift+F11")
+        current = self.desktop.hotkeys.role_ids["overlay_expand"]
+        backend = self.desktop.hotkeys._backend
+        register = backend.register
+
+        def refuse_f12(hwnd, hotkey_id, modifiers, virtual_key):
+            if virtual_key == 0x7B:
+                raise OSError(1409, "synthetic occupied chord")
+            register(hwnd, hotkey_id, modifiers, virtual_key)
+
+        with patch.object(backend, "register", side_effect=refuse_f12):
+            self.assertTrue(self.session.edit(key, "Ctrl+Shift+F12"))
+            self.assertFalse(self.submit().ok)
+        self.assertEqual(self.desktop.hotkeys.role_ids["overlay_expand"], current)
+        self.assertEqual(self.runtime.controls.config.overlay_expand_key, "Ctrl+Shift+F11")
+        self.assertEqual(AppConfig.load(self.path()).v2_profile["controls"]["overlay_expand_key"], "Ctrl+Shift+F11")
+        self.assertTrue(self.desktop.hotkeys.dispatch_hotkey_id(current))
+        self.assertTrue(self.desktop.overlay.widget.is_expanded())
+        self.pump(lambda: self.desktop.config.v2_overlay.expanded)
 
     def test_audio_devices_come_from_the_real_bridge(self):
         source = self.session.choices_source(self.session.element("local.audio.device"))
@@ -165,11 +191,11 @@ class ProductiveHooksTests(AppHostCase):
     def test_public_apply_hook_and_completion_signal_are_used(self):
         from voice_stt_client.core.config import AppConfig
         self.assertEqual(self.host.capabilities.missing, ())
-        wanted = not self.desktop.config.overlay.enabled
-        self.session.edit("local.overlay.enabled", wanted)
+        wanted = not self.desktop.config.v2_overlay.visible
+        self.session.edit("local.v2_overlay.visible", wanted)
         report = self.submit()
-        self.assertIs(report.results["local.overlay.enabled"].status, self.WriteStatus.APPLIED, report.summary())
-        self.assertEqual(AppConfig.load(self.path()).overlay.enabled, wanted)
+        self.assertIs(report.results["local.v2_overlay.visible"].status, self.WriteStatus.APPLIED, report.summary())
+        self.assertEqual(AppConfig.load(self.path()).v2_overlay.visible, wanted)
 
     def test_diagnostics_result_text_reaches_the_page(self):
         result = []
@@ -200,7 +226,7 @@ class ProductiveHooksTests(AppHostCase):
     def test_close_confirmation_and_log_navigation(self):
         from voice_stt_client.ui.main_window import MainPage
         window = self.desktop.main_window
-        self.session.edit("local.overlay.opacity", 0.42)
+        self.session.edit("local.v2_overlay.appearance.panel_opacity", 0.42)
         self.assertTrue(self.page.is_dirty())
         self.page._confirm = lambda text: False
         self.page.logs_requested.emit()

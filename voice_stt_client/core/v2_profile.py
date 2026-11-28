@@ -79,6 +79,8 @@ def migrate_profile(raw: dict, catalog=None) -> V2Profile:
         profile = V2Profile(**deepcopy(raw["v2_profile"]))
         if profile.schema_version != PROFILE_VERSION:
             raise ValueError("unsupported V2 profile version")
+        if isinstance(profile.controls, dict):
+            profile.controls.setdefault("overlay_expand_key", "")
     else:
         profile = V2Profile()
         session = raw.get("session") or {}

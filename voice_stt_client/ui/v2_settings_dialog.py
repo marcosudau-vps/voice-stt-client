@@ -39,6 +39,7 @@ HOTKEY_LABELS = {
     "primary_key": "Primärer Hotkey", "secondary_key": "Sekundärer Hotkey",
     "wake_pause_key": "Optionaler Wake-Pause-Hotkey", "reinsert_last_key": "Letzten Text erneut einfügen",
     "overlay_toggle_key": "Overlay umschalten",
+    "overlay_expand_key": "Overlay-Text ein-/ausklappen",
 }
 POLICY_TEXT = {"live": "Sofort", "next_activation": "Nächstes Diktat",
                "next_session": "Nächste Verbindung", "server_restart": "Serverneustart"}

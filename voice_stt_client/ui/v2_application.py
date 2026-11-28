@@ -6,7 +6,7 @@ from dataclasses import asdict, replace
 import uuid
 import logging
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QLabel, QSystemTrayIcon
 
@@ -15,6 +15,7 @@ from voice_stt_client.core.event_models import CanonicalEventType
 from voice_stt_client.core.protocol_v2 import PROTOCOL_VERSION
 from voice_stt_client.core.server_metadata import build_identity
 from voice_stt_client.core.settings_service import SettingsError
+from voice_stt_client.core.settings_metadata import ApplyPolicy
 from voice_stt_client.core.v2_controls import ControlConfig, ControlSlot
 from voice_stt_client.core.version import BUILD_IDENTITY, __commit__, __version__
 from voice_stt_client.core.v2_runtime import runtime_profile, v2_endpoint
@@ -29,6 +30,7 @@ from .overview_page import OverviewPage
 from .overview_projection import ClientOverviewInputs, project_overview
 from .settings_v2 import V2ApplicationHostPort, create_settings_page
 from .v2_core_bridge import V2CoreBridge
+from .v2_overlay import V2Overlay
 from voice_stt_client.core.feedback_sound_editing import mapping_led_changed
 
 
@@ -41,6 +43,10 @@ class V2DesktopApplication(DesktopApplication):
         self._local_dialog = None
         self._runtime_generation = -1
         self._runtime_ready = False
+        self._overlay_edits = {}
+        self._overlay_write = {}
+        self._server_commands_completed = self._overlay_write_at = 0
+        self._quit_after_overlay_save = False
         self._overview_view = self._overview_feedback = None
         self._overview_client = ClientOverviewInputs(identity=build_identity(
             __version__, __commit__, BUILD_IDENTITY.get('buildTime'), PROTOCOL_VERSION))
@@ -75,6 +81,7 @@ class V2DesktopApplication(DesktopApplication):
         self.main_window.page_activated.connect(self._activate_page)
         self.main_window.page_deactivated.connect(self._deactivate_page)
         self.open_action = QAction('Voice STT Client öffnen …', self.tray.menu)
+        self.open_action.setObjectName('tray.open_client')
         self.open_action.triggered.connect(self.show_main_window)
         self.tray.menu.insertAction(self.tray.logs_action, self.open_action)
         self.tray.tray.activated.connect(self._tray_activated)
@@ -130,8 +137,51 @@ class V2DesktopApplication(DesktopApplication):
     def _create_hotkey_manager(self, config):
         return V2HotkeyManager(ControlConfig(**runtime_profile(config).controls),
             on_control=self.bridge.press_control, on_reinsert_last=self.bridge.reinsert_last,
-            on_overlay_toggle=self.overlay.toggle_visibility, backend=self._hotkey_backend,
+            on_overlay_toggle=self.overlay.toggle_visibility, on_overlay_expand=self.overlay.toggle_expanded,
+            backend=self._hotkey_backend,
             application=self.application, observability=self._observability)
+
+    def _create_overlay(self, config):
+        overlay = V2Overlay(config.v2_overlay, config.overlay, self.tray, self)
+        self._overlay_apply_timer = QTimer(self, singleShot=True, interval=0)
+        self._overlay_apply_timer.timeout.connect(self._flush_overlay_edits)
+        overlay.preference_changed.connect(self._queue_overlay_edit)
+        return overlay
+
+    def _queue_overlay_edit(self, key, value):
+        self._overlay_edits[key] = value
+        self._overlay_apply_timer.start()
+
+    def _effective_overlay_config(self):
+        return replace(self.config.v2_overlay, **self._overlay_edits)
+
+    def _flush_overlay_edits(self):
+        if self._shutting_down or self._pending_config is not None or self._profile_transaction is not None:
+            return
+        self._overlay_edits = {key: value for key, value in self._overlay_edits.items()
+                               if getattr(self.config.v2_overlay, key) != value}
+        if not self._overlay_edits:
+            if self._quit_after_overlay_save:
+                self.application.quit()
+            return
+        self._overlay_write = dict(self._overlay_edits)
+        self._overlay_write_at = self._server_commands_completed
+        candidate = deepcopy(self.config)
+        candidate.v2_overlay = self._effective_overlay_config()
+        if not self._apply_settings(candidate, {ApplyPolicy.IMMEDIATE}):
+            self._complete_overlay_write(False)
+            if self._quit_after_overlay_save and not self._overlay_edits:
+                self.application.quit()
+
+    def _complete_overlay_write(self, success):
+        for key, value in self._overlay_write.items():
+            if self._overlay_edits.get(key) == value:
+                self._overlay_edits.pop(key)
+        self._overlay_write.clear()
+        if not self._shutting_down:
+            self.overlay.apply_config(self._effective_overlay_config())
+            if not success:
+                self.tray.notify('Overlay-Einstellungen', 'Die Overlay-Einstellung konnte nicht gespeichert werden.')
 
     def _wire_signals(self):
         self.output = V2FeedbackOutput(tray=self.tray, overlay=self.overlay,
@@ -159,6 +209,9 @@ class V2DesktopApplication(DesktopApplication):
     def _runtime_view(self, view):
         if view.generation < self._runtime_generation or self._shutting_down:
             return
+        overlay_current = self.overlay.apply_runtime_view(view)
+        if overlay_current and view.confirmed_finals:
+            self.bridge.request_history(10)
         update_tray = self.tray.update_v2_runtime_view(view)
         was_blocked = self._overview_view is not None and self._overview_view.transport == V2TransportState.BLOCKED
         self._runtime_generation, self._runtime_ready = view.generation, view.ready
@@ -189,7 +242,8 @@ class V2DesktopApplication(DesktopApplication):
         if self.hotkeys.register():
             return True
         profile = runtime_profile(self.config)
-        keys = ('primary_key', 'secondary_key', 'wake_pause_key', 'reinsert_last_key', 'overlay_toggle_key')
+        keys = ('primary_key', 'secondary_key', 'wake_pause_key', 'reinsert_last_key', 'overlay_toggle_key',
+                'overlay_expand_key')
         for role in keys:
             if not profile.controls.get(role):
                 continue
@@ -220,6 +274,9 @@ class V2DesktopApplication(DesktopApplication):
             self.hotkeys.unregister()
             self.hotkeys = self._create_hotkey_manager(old)
         self._refresh_overview_profile()
+        if ok:
+            self.overlay.start()
+            self.bridge.request_history(10)
         if ok and self.settings_page.active:
             self.settings_page.lease.ensure_open()
         return ok
@@ -240,14 +297,14 @@ class V2DesktopApplication(DesktopApplication):
                 old = deepcopy(self.config)
                 old_controls = self.hotkeys.config
                 controls = ControlConfig(**payload.controls)
-                if not self.hotkeys.apply(controls):
+                if controls != old_controls and not self.hotkeys.apply(controls):
                     raise SettingsError('hotkey_registration_failed')
                 token = uuid.uuid4().hex
                 candidate = deepcopy(old)
                 candidate.v2_profile = asdict(payload)
                 candidate._v2_migration_source = {'v2_profile': asdict(payload)}
                 candidate.server.url = v2_endpoint(old.server.url)
-                self._profile_transaction = (token, old_controls, old)
+                self._profile_transaction = (token, old_controls if controls != old_controls else None, old)
                 reply.set_result((token, candidate, old))
             elif operation == 'server_prepare':
                 # AP-04A: confirmed switch; endpoint and admitted profile only,
@@ -273,6 +330,8 @@ class V2DesktopApplication(DesktopApplication):
                 self._profile_transaction = None
                 if not self._shutting_down:
                     self._refresh_overview_profile()
+                    if self._overlay_edits or self._quit_after_overlay_save:
+                        self._overlay_apply_timer.start()
                 reply.set_result(True)
             elif operation == 'profile_rollback':
                 if self._profile_transaction is not None and self._profile_transaction[0] == payload:
@@ -283,6 +342,8 @@ class V2DesktopApplication(DesktopApplication):
                     self._profile_transaction = None
                     if not self._shutting_down:
                         self._refresh_overview_profile()
+                        if self._overlay_edits or self._quit_after_overlay_save:
+                            self._overlay_apply_timer.start()
                 reply.set_result(True)
             else:
                 raise SettingsError('invalid_ui_transaction')
@@ -306,6 +367,11 @@ class V2DesktopApplication(DesktopApplication):
             return False
         self.last_apply_error = ''
         old = self.config
+        try:
+            candidate.v2_overlay.validate()
+        except ValueError as error:
+            self.last_apply_error = str(error)
+            return False
         if candidate.led.enabled and (candidate.led != old.led
                                      or mapping_led_changed(old.feedback_mappings, candidate.feedback_mappings)):
             try:
@@ -339,24 +405,47 @@ class V2DesktopApplication(DesktopApplication):
             return
         success = isinstance(result, CommandResult) and result.success
         status = str(getattr(result, 'status', 'outcome_unknown'))
+        overlay_write = bool(self._overlay_write)
+        deferred = overlay_write and status == 'server_switch_in_progress'
         if success:
             old = self.config
             self.config = deepcopy(candidate)
             self.bridge.config = deepcopy(candidate)
             if not self._shutting_down:
-                if candidate.overlay != old.overlay:
-                    self.overlay.apply_config(candidate.overlay)
+                if not overlay_write and candidate.v2_overlay != old.v2_overlay:
+                    self.overlay.apply_config(self._effective_overlay_config())
                 if candidate.feedback != old.feedback:
                     self.sound_feedback.apply_config(candidate.feedback)
                 if candidate.led != old.led or mapping_led_changed(old.feedback_mappings, candidate.feedback_mappings):
                     if not self._replace_led_feedback(candidate, old.led):
                         status = 'applied_led_restart_failed'
         self._pending_config = self._pending_old_config = None
+        if deferred:
+            self._overlay_write.clear()
+        elif overlay_write:
+            self._complete_overlay_write(success)
         self._complete_settings_observation(success, status)
         self.settings_apply_completed.emit(success, deepcopy(self.config) if success else None, status)
+        if (not self._shutting_down and (self._overlay_edits or self._quit_after_overlay_save)
+                and (not deferred or self._server_commands_completed != self._overlay_write_at)):
+            self._overlay_apply_timer.start()
 
     def reconnect_server(self):
         self.bridge.reconnect_server()
+
+    def set_microphone_muted(self, muted):
+        super().set_microphone_muted(muted)
+        self.overlay.set_muted(muted)
+
+    def _on_device_mute_changed(self, muted):
+        if not self._shutting_down:
+            super()._on_device_mute_changed(muted)
+            self.overlay.set_muted(self._muted)
+
+    def _on_fatal_error(self, message):
+        if not self._shutting_down:
+            self.overlay.show_core_failure(message)
+            super()._on_fatal_error(message)
 
     def clear_diagnostics_history(self):
         manager = self._observability_manager
@@ -378,12 +467,24 @@ class V2DesktopApplication(DesktopApplication):
         return self.bridge.clear_diagnostics(manager.clear_history, done=done)
 
     def _on_command_completed(self, name, result):
+        if self._shutting_down:
+            return
+        if name in ('switch_server', 'reconnect_server'):
+            self._server_commands_completed += 1
+            if self._overlay_edits or self._quit_after_overlay_save:
+                self._overlay_apply_timer.start()
         if name == 'apply_runtime_config':
             return  # The direct callback owns the matching transaction.
         if isinstance(result, CommandResult) and result.status == 'apply_choice_required':
             self.show_settings()
             self.settings_page.navigate_to("action.reconnect_server")
         super()._on_command_completed(name, result)
+
+    def _on_history_received(self, entries):
+        if not self._shutting_down:
+            # Settings has its own history request. The tray and overlay share
+            # the recent ten entries, including after delete/clear.
+            super()._on_history_received(tuple(entries)[:10])
 
     def _replace_led_feedback(self, candidate, old_led_config):
         restarted = super()._replace_led_feedback(candidate, old_led_config)
@@ -393,15 +494,19 @@ class V2DesktopApplication(DesktopApplication):
 
     def request_quit(self):
         if self.settings_page.request_close():
-            self.application.quit()
+            self._quit_after_overlay_save = True
+            self._flush_overlay_edits()
 
     def shutdown(self):
         if self._shutting_down:
             return
+        self._flush_overlay_edits()
         self._shutting_down = True
         self._observe.system('client.app.stopping', details={'started': bool(self._started)})
         self._report_lifecycle_stopping()
         self.output.close()
+        self._overlay_apply_timer.stop()
+        self.overlay.dispose()
         self.tray.dispose_v2_icon()
         self.main_window.hide(force=True)
         if self.log_controller is not None:
@@ -414,7 +519,6 @@ class V2DesktopApplication(DesktopApplication):
         # a finishing transaction cannot resurrect native keys during teardown.
         self.hotkeys.unregister()
         self.tray.hide()
-        self.overlay.hide()
         if not self.led_feedback.shutdown():
             logging.getLogger('ui').warning('LED worker did not stop within its configured timeout.')
         if self._pending_config is not None:

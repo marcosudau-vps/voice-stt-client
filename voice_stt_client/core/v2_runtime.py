@@ -7,14 +7,14 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 import inspect
 import logging
 import os
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-from .activation_mirror import MirrorView
+from .activation_mirror import FinalResult, MirrorView
 from .config import AppConfig
 from .controller import CommandResult
 from .audio_capture import AudioCapture
@@ -89,6 +89,8 @@ class RuntimeView:
     microphone_default: bool = True
     microphone_muted: bool = False
     recovery_required: bool = False
+    publication: int = 0
+    confirmed_finals: tuple[FinalResult, ...] = field(default=(), repr=False)
 
     @property
     def scope(self) -> SessionScope | None:
@@ -117,6 +119,8 @@ class V2Runtime:
         self.observability = observability
         self._observe = ClientEventEmitter(observability, component='controller')
         self.on_snapshot_change = self.on_feedback_event = self.on_feedback_decision = None
+        self._publication = 0
+        self._confirmed_finals = []
         self.on_text = self.on_transport_change = None
         self.persist_profile = persist_profile
         self._loop = None
@@ -247,12 +251,17 @@ class V2Runtime:
 
         self._model_task = asyncio.create_task(load(), name='v2-session-model-health')
 
-    def _publish(self):
+    def _publish(self, confirmed_finals=()):
         if self.on_snapshot_change:
-            self.on_snapshot_change(self.get_snapshot())
+            self._publication += 1
+            self.on_snapshot_change(replace(self.get_snapshot(), publication=self._publication,
+                                            confirmed_finals=confirmed_finals))
 
     def _reduction(self, reduction):
-        self._publish()
+        # Results has already reserved, verified and reported the finals of this reduction.
+        finals = tuple(self._confirmed_finals)
+        self._confirmed_finals.clear()
+        self._publish(finals)
         if self._initial_auto_start and self.is_ready and self.media.audio_available:
             self._initial_auto_start = False
             self._auto_start_task = asyncio.create_task(self.primary_dictation_action())
@@ -292,6 +301,8 @@ class V2Runtime:
             self._decision(decision)
 
     def _result(self, outcome):
+        if outcome.status != 'deduplicated':
+            self._confirmed_finals.append(outcome.final)
         if outcome.status in ('history_unavailable', 'failed'):
             self._issue('history_unavailable')
         elif outcome.status == 'queue_unavailable':

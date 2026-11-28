@@ -54,8 +54,8 @@ jobs:
           if git rev-parse -q --verify "refs/tags/v${version}" >/dev/null; then
             test "$(git rev-list -n1 "v${version}")" = "$source" || { echo 'CONFLICT: existing tag'; exit 1; }
           fi
-      - name: Verify the qualified DSW wheel is publicly installable
-        run: python scripts/install_dsw_wheel.py --public-check
+      - name: Verify the qualified UI wheels are publicly installable
+        run: python scripts/install_ui_wheels.py --public-check
       - uses: actions/download-artifact@v8
         with:
           name: voice-stt-client-v${{ steps.identity.outputs.version }}-release-candidates

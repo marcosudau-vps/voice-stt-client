@@ -231,10 +231,12 @@ class V2FeedbackOutput(QObject):
             while len(self._seen_impulses) > 2048:
                 self._seen_impulses.popitem(last=False)
         self._call('tray_failed', lambda: self.tray.update_feedback_decision(decision))
-        self._call('overlay_failed', lambda: self.overlay.apply_feedback_snapshot(snapshot))
-        message = presentation_for_feedback_decision(decision, operating_mode='hotkey')
-        if message is not None:
-            self._call('overlay_failed', lambda: self.overlay.show_feedback(message))
+        def update_overlay():
+            if self.overlay.apply_feedback_snapshot(snapshot) is not False:
+                message = presentation_for_feedback_decision(decision, operating_mode='hotkey')
+                if message is not None:
+                    self.overlay.show_feedback(message)
+        self._call('overlay_failed', update_overlay)
         if decision.rule.sound is not None:
             self._call('sound_failed', lambda: self.sound.play(decision.rule.sound))
         if decision.rule.led:

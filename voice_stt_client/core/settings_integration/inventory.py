@@ -15,16 +15,40 @@ from dataclasses import dataclass, fields
 from typing import Iterable, Mapping
 
 from voice_stt_client.core.logging_settings_metadata import ALL_SETTING_DEFINITIONS
-from voice_stt_client.core.settings_metadata import SettingDefinition
+from voice_stt_client.core.settings_metadata import SettingDefinition, SettingType
 from voice_stt_client.core.settings_service import (
     NA_KEYS, SERVER_DEFAULT_KEYS, SESSION_KEYS, SUPPRESSION_KEYS, UNSUPPORTED_SESSION,
 )
 from voice_stt_client.core.v2_controls import ControlConfig
+from voice_stt_client.core.v2_overlay_config import OVERLAY_PREFERENCES
 
 # Prefixes the V2 local dialog never shows (``SettingsDialog(v2_local=True)``):
 # their authority moved to the V2 profile/session/server or they are V1 paths
 # that must not be revived.
-V1_ONLY_PREFIXES = ("session.", "dictation_window.", "hotkey.", "server.")
+V1_ONLY_PREFIXES = ("session.", "dictation_window.", "hotkey.", "server.", "overlay.")
+
+_OVERLAY_CHOICES = {
+    "right": "Rechts", "left": "Links", "continuous": "Fortlaufend", "segments": "Segmentweise",
+    "current": "Nur aktuelles Segment", "full": "Vollständig", "reduced": "Reduziert",
+    "off": "Aus", "auto": "System", "light": "Hell", "dark": "Dunkel",
+}
+_OVERLAY_TYPES = {
+    "int": SettingType.INTEGER, "float": SettingType.FLOAT, "bool": SettingType.BOOLEAN,
+    "choice": SettingType.CHOICE, "color?": SettingType.STRING, "str": SettingType.STRING,
+}
+OVERLAY_DEFINITIONS = (
+    SettingDefinition("v2_overlay.visible", "Overlay anzeigen", "Sichtbarkeit des Statuskreises.",
+                      SettingType.BOOLEAN, "Erscheinungsbild", "Overlay", 0),
+    SettingDefinition("v2_overlay.show_realtime_text", "Vorläufigen Text anzeigen",
+                      "Bestätigte Transkripte bleiben auch ohne vorläufigen Text sichtbar.",
+                      SettingType.BOOLEAN, "Erscheinungsbild", "Overlay", 1),
+    *(SettingDefinition(
+        f"v2_overlay.appearance.{name}", spec.label, spec.description, _OVERLAY_TYPES[spec.kind],
+        "Erscheinungsbild", "Overlay", order + 2, minimum=spec.minimum, maximum=spec.maximum,
+        step={"int": 1, "float": 0.01}.get(spec.kind), unit=spec.unit or None,
+        options=tuple((_OVERLAY_CHOICES[value], value) for value in spec.choices),
+    ) for order, (name, spec) in enumerate(OVERLAY_PREFERENCES.items())),
+)
 
 # Local definitions whose authority is the shared feedback candidate (S04):
 # the sound part of FeedbackConfig. Edited together with event sounds and LED
@@ -74,11 +98,11 @@ class SourceItem:
 
 
 def local_definitions() -> tuple[SettingDefinition, ...]:
-    """Exactly the 35 local definitions of the V2 local dialog."""
+    """Local DSW definitions for the V2 desktop composition."""
     return tuple(
         definition for definition in ALL_SETTING_DEFINITIONS
         if definition.show_in_dialog and not definition.path.startswith(V1_ONLY_PREFIXES)
-    )
+    ) + OVERLAY_DEFINITIONS
 
 
 def control_fields() -> tuple[str, ...]:

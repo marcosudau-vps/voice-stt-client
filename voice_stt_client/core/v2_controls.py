@@ -44,6 +44,7 @@ class ControlConfig:
     reinsert_last_key: str = "Ctrl+Alt+Space"
     overlay_toggle_key: str = ""
     enabled: bool = True
+    overlay_expand_key: str = ""
 
     def __post_init__(self):
         if type(self.enabled) is not bool:
@@ -51,7 +52,8 @@ class ControlConfig:
         for name in ("primary_action", "secondary_action"):
             object.__setattr__(self, name, ActiveAction(getattr(self, name)))
         keys = {}
-        for name in ("primary_key", "secondary_key", "wake_pause_key", "reinsert_last_key", "overlay_toggle_key"):
+        for name in ("primary_key", "secondary_key", "wake_pause_key", "reinsert_last_key",
+                     "overlay_toggle_key", "overlay_expand_key"):
             value = getattr(self, name)
             if not isinstance(value, str):
                 raise ValueError("control keys must be strings")

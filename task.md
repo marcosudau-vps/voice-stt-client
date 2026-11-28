@@ -1,3 +1,9 @@
+## AP-FINAL-UI · Lokaler Integrationskandidat
+
+Der V2-Desktop verwendet Floating Overlay Widget 0.1.1 und die übernommenen
+Tray-Commits mit Dynamic Icon Engine 0.2.0. Die Arbeitsakte mit Host-Verträgen,
+Qualifikation und lokaler Lieferung liegt unter `../arbeitsdateien/01_final_ui`.
+
 ## AP-TRAY_01 · Lokaler V2-Tray-Kandidat
 
 Der V2-Tray-Kreis verwendet das Kreisprofil der Dynamic Icon Engine 0.2.0. Pulse und

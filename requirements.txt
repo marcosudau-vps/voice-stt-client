@@ -8,3 +8,5 @@ PyYAML>=6.0,<7.0
 # fasst den USB-Teil des Geraets nicht mehr selbst an.
 led-controller-version-3[configurator]==3.0.5
 dynamic-settings-widget==1.2.0
+dynamic-icon-engine==0.2.0
+floating-overlay-widget==0.1.1

@@ -17,13 +17,15 @@ from unittest.mock import patch
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
-from PySide6.QtCore import QSettings, Qt, qVersion
+from PySide6.QtCore import QSettings, Qt, QTimer, qVersion
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QToolButton
 
 from tests.test_obs050_ui import FakeManager, FakeService, view as log_record
+from tests.test_v2_final_overlay import PreferenceBridge
 from tests.test_ui_application import FakeBridge, FakeGuard, FakeHotkeyBackend, FakeLedFeedback
 from tests.test_v2_main_window import ENDPOINT, demo_runtime
+from voice_stt_client.core.activation_mirror import ActivationView, FinalResult, InputView, SegmentView
 from voice_stt_client.core.config import AppConfig
 from voice_stt_client.core.protocol_v2 import InputPhase
 from voice_stt_client.core.version import __commit__
@@ -93,10 +95,13 @@ def stage(desktop, bridge, scene, generation):
     return ready
 
 
-def make_desktop(app, folder):
+def make_desktop(app, folder, *, overlay=False, theme=None):
     config = AppConfig()
     config.server.url = ENDPOINT
     config.hotkey.toggle_key = "Ctrl+F8"
+    config._config_source_path = Path(folder) / "demo.yaml"
+    if theme is not None:
+        config.v2_overlay.appearance["theme"] = theme
     messages = (
         ("INFO", "client.app.started", "Demo-Client gestartet"),
         ("INFO", "client.stt_transport.connected", "Synthetische Sitzung zugelassen"),
@@ -109,12 +114,40 @@ def make_desktop(app, folder):
                                      session_id="demo-session", details={"Beispiel": text})
                            for index, (level, event, text) in enumerate(messages, 1)])
     service.raw = {"profile": "synthetic", "type": "dummy.diagnostic"}
-    bridge, backend, guard = FakeBridge(), FakeHotkeyBackend(), FakeGuard()
+    bridge = PreferenceBridge() if overlay else FakeBridge()
+    backend, guard = FakeHotkeyBackend(), FakeGuard()
     settings = QSettings(str(Path(folder) / "dummy.ini"), QSettings.Format.IniFormat)
     with patch("voice_stt_client.ui.logs.log_page.QSettings", return_value=settings):
         desktop = V2DesktopApplication(app, config, guard, bridge=bridge, hotkey_backend=backend,
                                        led_feedback=FakeLedFeedback(), observability_manager=FakeManager(service))
     return desktop, bridge, service, backend, guard
+
+
+def demo_overlay_transcript(desktop, bridge, view):
+    activation_id = view.mirror.input.activation_id
+    if activation_id is None:
+        return
+    segment = SegmentView(activation_id, "demo-segment", 1, preview="So erscheint der erste Zwischentext.")
+    activation = ActivationView(activation_id, 1)
+    mirror = replace(view.mirror, activations={activation_id: activation},
+                     segments={segment.segment_id: segment})
+    bridge.snapshot_changed.emit(replace(view, mirror=mirror, publication=1))
+
+    def revise():
+        revised = replace(segment, preview="So erscheint der erste Zwischentext im Voice STT Client.")
+        bridge.snapshot_changed.emit(replace(view, mirror=replace(mirror, segments={segment.segment_id: revised}),
+                                             publication=2))
+
+    def complete():
+        final = FinalResult(view.session_id, activation_id, segment.segment_id, 1,
+                            "So erscheint das bestätigte Transkript im Voice STT Client.", "demo-final", 3)
+        finished = replace(activation, input_closed=True, status="completed", accepted_count=1, terminal_count=1)
+        completed = replace(mirror, input=InputView(), activations={activation_id: finished},
+                            segments={segment.segment_id: replace(segment, status="completed", preview=None)})
+        bridge.snapshot_changed.emit(replace(view, mirror=completed, publication=3, confirmed_finals=(final,)))
+
+    QTimer.singleShot(1200, desktop, revise)
+    QTimer.singleShot(3200, desktop, complete)
 
 
 def capture(app, desktop, bridge, service, folder, theme):
@@ -217,6 +250,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--theme", choices=("light", "dark"), help="Palette override for visual tests")
     parser.add_argument("--state", choices=SCENES, default="idle")
+    parser.add_argument("--overlay", action="store_true", help="Show the V2 overlay with simulated input")
     parser.add_argument("--screenshots", type=Path, help="Take all screenshots and exit")
     args = parser.parse_args()
     app = QApplication(["voice-stt-client-demo", "-platform", "windows"])
@@ -230,11 +264,14 @@ def main():
     if args.theme is None and scheme is not Qt.ColorScheme.Unknown:
         assert effective == ("dark" if scheme == Qt.ColorScheme.Dark else "light")
     with TemporaryDirectory(prefix="voice-stt-ap04c-dummy-") as folder:
-        desktop, bridge, service, backend, guard = make_desktop(app, folder)
+        desktop, bridge, service, backend, guard = make_desktop(app, folder, overlay=args.overlay, theme=args.theme)
         try:
             if args.screenshots is None:
                 desktop.main_window.closed.connect(app.quit)
-                stage(desktop, bridge, args.state, 1)
+                view = stage(desktop, bridge, args.state, 1)
+                if args.overlay:
+                    desktop.overlay.start()
+                    demo_overlay_transcript(desktop, bridge, view)
                 return app.exec()
             assert app.platformName() == "windows"
             result = capture(app, desktop, bridge, service, args.screenshots, effective)

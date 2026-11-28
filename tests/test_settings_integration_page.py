@@ -129,24 +129,34 @@ class StructureTests(PageCase):
         self.pump(lambda: self.state("control.primary_key").status is self.Status.UNAVAILABLE)
         self.assertIn("nicht", self.state("control.primary_key").message)
         self.assertIs(self.state("admin.activation.followupTimeoutMs").status, self.Status.UNAVAILABLE)
-        self.assertIs(self.state("local.overlay.opacity").status, self.Status.CLEAN)
-        self.assertTrue(self.session.edit("local.overlay.opacity", 0.5))
+        self.assertIs(self.state("local.v2_overlay.appearance.panel_opacity").status, self.Status.CLEAN)
+        self.assertTrue(self.session.edit("local.v2_overlay.appearance.panel_opacity", 0.5))
         report = self.submit()
-        self.assertIs(self.result(report, "local.overlay.opacity").status, self.WriteStatus.APPLIED)
-        self.assertEqual(self.host.config.overlay.opacity, 0.5)
+        self.assertIs(self.result(report, "local.v2_overlay.appearance.panel_opacity").status, self.WriteStatus.APPLIED)
+        self.assertEqual(self.host.config.v2_overlay.appearance["panel_opacity"], 0.5)
 
     def test_local_apply_failure_and_refusal_are_never_applied(self):
-        original = self.host.config.overlay.opacity
+        original = self.host.config.v2_overlay.appearance["panel_opacity"]
         self.host.apply_mode = "fail"
-        self.session.edit("local.overlay.opacity", 0.4)
+        self.session.edit("local.v2_overlay.appearance.panel_opacity", 0.4)
         report = self.submit()
-        self.assertIs(self.result(report, "local.overlay.opacity").status, self.WriteStatus.REJECTED)
-        self.assertEqual(self.host.config.overlay.opacity, original)
+        self.assertIs(self.result(report, "local.v2_overlay.appearance.panel_opacity").status, self.WriteStatus.REJECTED)
+        self.assertEqual(self.host.config.v2_overlay.appearance["panel_opacity"], original)
         self.assertTrue(self.session.dirty, "the draft survives a failed apply")
         self.host.apply_mode = "refuse"
         report = self.submit()
-        self.assertIs(self.result(report, "local.overlay.opacity").status, self.WriteStatus.FAILED)
-        self.assertEqual(self.host.config.overlay.opacity, original)
+        self.assertIs(self.result(report, "local.v2_overlay.appearance.panel_opacity").status, self.WriteStatus.FAILED)
+        self.assertEqual(self.host.config.v2_overlay.appearance["panel_opacity"], original)
+
+    def test_overlay_optional_color_round_trips_to_automatic(self):
+        key = "local.v2_overlay.appearance.panel_color"
+        self.assertIsNone(self.state(key).display)
+        self.assertTrue(self.session.edit(key, "#AABBCC"))
+        self.assertIs(self.result(self.submit(), key).status, self.WriteStatus.APPLIED)
+        self.assertEqual(self.host.config.v2_overlay.appearance["panel_color"], "#AABBCC")
+        self.assertTrue(self.session.edit(key, None))
+        self.assertIs(self.result(self.submit(), key).status, self.WriteStatus.APPLIED)
+        self.assertIsNone(self.host.config.v2_overlay.appearance["panel_color"])
 
     def test_restart_policy_is_pending_not_applied(self):
         from voice_stt_client.core.settings_metadata import ApplyPolicy
@@ -167,7 +177,7 @@ class StructureTests(PageCase):
         self.assertIn("4", [o.value for o in options])
 
     def test_lifecycle_drafts_survive_deactivate_and_close_asks(self):
-        self.session.edit("local.overlay.opacity", 0.33)
+        self.session.edit("local.v2_overlay.appearance.panel_opacity", 0.33)
         self.page.deactivate()
         self.page.activate()
         self.assertTrue(self.page.is_dirty())
@@ -178,7 +188,7 @@ class StructureTests(PageCase):
     def test_shutdown_rejects_late_work_and_held_apply_is_unclear(self):
         from voice_stt_client.core.settings_integration.coordinator import NotExecuted, OutcomeUnclear
         self.host.apply_mode = "hold"
-        self.session.edit("local.overlay.opacity", 0.2)
+        self.session.edit("local.v2_overlay.appearance.panel_opacity", 0.2)
         self.page.apply()
         self.pump(lambda: self.host.held)
         running = self.page.coordinator._running.future

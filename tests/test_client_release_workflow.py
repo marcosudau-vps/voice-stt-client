@@ -18,8 +18,10 @@ class ClientReleaseWorkflowTests(unittest.TestCase):
         ci = parse("ci.yml")
         steps = ci["jobs"]["test-and-build"]["steps"]
         install = next(step for step in steps if step.get("name") == "Install dependencies")
-        self.assertLess(install["run"].index("install_dsw_wheel.py"), install["run"].index("requirements-dev.txt"))
-        self.assertIn("VOICE_STT_DSW_WHEEL_URL", install["env"])
+        self.assertLess(install["run"].index("install_ui_wheels.py"), install["run"].index("requirements-dev.txt"))
+        for variable in ("VOICE_STT_DSW_WHEEL_URL", "VOICE_STT_ICON_ENGINE_WHEEL_URL", "VOICE_STT_OVERLAY_WHEEL_URL"):
+            self.assertIn(variable, install["env"])
+        self.assertIn("pip check", install["run"])
 
         release = parse("release.yml")
         preflight = release["jobs"]["preflight"]["steps"]

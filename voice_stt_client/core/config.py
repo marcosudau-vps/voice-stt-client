@@ -22,6 +22,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import yaml
 
 from voice_stt_client.core.feedback_mapping import FeedbackMappingConfig, default_feedback_mappings
+from voice_stt_client.core.v2_overlay_config import V2OverlayConfig
 
 logger = logging.getLogger(__name__)
 
@@ -940,6 +941,7 @@ class AppConfig:
     text_injection: TextInjectionConfig = field(default_factory=TextInjectionConfig)
     hotkey: HotkeyConfig = field(default_factory=HotkeyConfig)
     overlay: OverlayConfig = field(default_factory=OverlayConfig)
+    v2_overlay: V2OverlayConfig = field(default_factory=V2OverlayConfig)
     history: HistoryConfig = field(default_factory=HistoryConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     clipboard: ClipboardConfig = field(default_factory=ClipboardConfig)
@@ -961,6 +963,7 @@ class AppConfig:
             self.dictation_window.validate()
             self.hotkey.validate()
         self.overlay.validate()
+        self.v2_overlay.validate()
         self.feedback.validate()
         self.led.validate()
         self.feedback_mappings.validate()
@@ -1133,6 +1136,8 @@ class AppConfig:
         else:
             logging_cfg = LoggingConfig()
 
+        overlay = _build(OverlayConfig, data.get("overlay", {}))
+        overlay.validate()
         cfg = cls(
             server=_build(ServerConfig, data.get("server", {})),
             event_stream=_build(EventStreamConfig, data.get("event_stream", {})),
@@ -1144,7 +1149,8 @@ class AppConfig:
             audio=_build(AudioConfig, data.get("audio", {})),
             text_injection=_build(TextInjectionConfig, data.get("text_injection", {})),
             hotkey=_build(HotkeyConfig, data.get("hotkey", {})),
-            overlay=_build(OverlayConfig, data.get("overlay", {})),
+            overlay=overlay,
+            v2_overlay=V2OverlayConfig.from_legacy(overlay, data.get("v2_overlay")),
             history=history_cfg,
             logging=logging_cfg,
             clipboard=_build(ClipboardConfig, data.get("clipboard", {})),

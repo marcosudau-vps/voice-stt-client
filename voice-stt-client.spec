@@ -18,6 +18,9 @@ if not version_file:
 # returns a path beside its own module, so the archives have to land at the same
 # relative place inside the bundle. collect_data_files puts them there.
 lefx_catalogues = collect_data_files("lefx", includes=["**/*.lefxset"])
+engine_assets = collect_data_files("dynamic_icon_engine")
+if not engine_assets:
+    raise RuntimeError("Dynamic Icon Engine symbol resources are missing.")
 if not lefx_catalogues:
     raise RuntimeError(
         "No .lefxset archives found in the installed lefx package. The build "
@@ -38,6 +41,7 @@ a = Analysis(
             "voice_stt_client/assets/feedback_sounds/debug",
         ),
         *lefx_catalogues,
+        *engine_assets,
         # The configurator discovers the packaged effect sets via LEFX entry points.
         *copy_metadata("led-controller-version-3"),
         (str(PACKAGE_ROOT / "ui" / "settings_v2" / "resources"),
@@ -86,6 +90,7 @@ a = Analysis(
         "lefx.device.simulated_respeaker",
         "lefx.config_widget.testlab",
         "dynamic_settings.testlab",
+        "floating_overlay_widget.testlab",
     ],
     noarchive=False,
     optimize=0,

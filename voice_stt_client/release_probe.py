@@ -122,11 +122,17 @@ def desktop_probe(url, qt, packaged_config):
 
 
 def composed_gui_probe(qt, config):
+    from dataclasses import replace
     from PySide6.QtCore import QSettings, QTimer, Qt
     from PySide6.QtWidgets import QTabBar, QToolButton
     from types import SimpleNamespace
+    from voice_stt_client.core.activation_mirror import (
+        ActivationMirror, ActivationView, FinalResult, InputView, MirrorState, SegmentView,
+    )
     from voice_stt_client.core.controller import CommandResult
     from voice_stt_client.core.observability.query.service import LogQueryService
+    from voice_stt_client.core.v2_controls import ControlConfig
+    from voice_stt_client.core.v2_runtime import RuntimeView
     from voice_stt_client.ui.main_window import MainPage, PAGE_LABELS
     from voice_stt_client.ui.overview_page import BuildInformationDialog
     from voice_stt_client.ui.settings_v2.editors import EventSoundsEditor, LefxRulesEditor
@@ -183,6 +189,30 @@ def composed_gui_probe(qt, config):
                                        observability_manager=manager, log_settings=prefs)
         window, page = desktop.main_window, desktop.settings_page
         try:
+            desktop.overlay.start()
+            session, activation, segment = p.new_id(), p.new_id(), p.new_id()
+            mirror = replace(ActivationMirror().view, generation=1, session_id=session,
+                             state=MirrorState.READY, audio_available=True,
+                             input=InputView(p.InputPhase.SEGMENT_ACTIVE, activation),
+                             activations={activation: ActivationView(activation, sequence=1)},
+                             segments={segment: SegmentView(activation, segment, 1, preview='V2 packaging par')})
+            view = RuntimeView(1, session, 'ready', '', True, False, mirror, ControlConfig(), publication=1)
+            bridge.snapshot_changed.emit(view)
+            overlay = desktop.overlay.widget
+            wait(lambda: overlay.is_visible() and overlay.is_expanded())
+            require(overlay.transcript_text() == 'V2 packaging par', 'The qualified overlay missed a partial.')
+            final = FinalResult(session, activation, segment, 1, 'V2 packaging probe', p.new_id(), 2)
+            completed = replace(mirror, input=InputView(),
+                                activations={activation: ActivationView(
+                                    activation, 1, input_closed=True, status='completed')},
+                                segments={segment: replace(mirror.segments[segment], status='completed')})
+            bridge.snapshot_changed.emit(replace(view, mirror=completed, publication=2, confirmed_finals=(final,)))
+            wait(lambda: overlay.transcript_text() == 'V2 packaging probe')
+            require(not desktop.tray.tray.icon().isNull()
+                    and any(entry.action_id == 'tray.settings' for entry in overlay.menu_entries
+                            if hasattr(entry, 'action_id')),
+                    'The dynamic tray icon or shared action is missing.')
+
             desktop.show_main_window()
             require(not page._started and desktop.overview_page.isVisible(), "Overview started a settings lease.")
             desktop.overview_page.info_button.click()
@@ -217,18 +247,20 @@ def composed_gui_probe(qt, config):
             for target in targets:
                 catalogue.resolve(target)
 
-            key = "local.overlay.enabled"
+            key = "local.v2_overlay.visible"
             wait(lambda: page.session.access(page.session.element(key)).editable)
-            wanted = not desktop.config.overlay.enabled
+            wanted = not desktop.config.v2_overlay.visible
             page.session.edit(key, wanted)
             report = page.apply()
             wait(lambda: report.finished)
-            require(report.ok and desktop.config.overlay.enabled == wanted, "Settings apply result was not adopted.")
+            require(report.ok and desktop.config.v2_overlay.visible == wanted
+                    and overlay.is_visible() == wanted, "Settings apply result was not adopted.")
             bridge.apply_status = "local_apply_failed"
             page.session.edit(key, not wanted)
             report = page.apply()
             wait(lambda: report.finished)
-            require(not report.ok and desktop.config.overlay.enabled == wanted, "Settings apply failure was misreported.")
+            require(not report.ok and desktop.config.v2_overlay.visible == wanted
+                    and overlay.is_visible() == wanted, "Settings apply failure was misreported.")
             diagnostic = []
             require(desktop.settings_host.clear_diagnostics(lambda *outcome: diagnostic.append(outcome)),
                     "Diagnostics action could not be started.")
@@ -249,7 +281,8 @@ def composed_gui_probe(qt, config):
             require(page.isVisible() and not desktop.hotkeys._registered_ids, "Settings failed to reopen in isolation.")
             return dict(mainTabs=list(PAGE_LABELS.values()), settingsTabs=tabs_count, settingsVisible=True,
                         lefxEntries=len(catalogue.entries()), lefxTargets=len(targets),
-                        localApply=True, applyFailure=True, diagnostics=True, closeReopen=True, embeddedLogs=True)
+                        localApply=True, applyFailure=True, diagnostics=True, closeReopen=True, embeddedLogs=True,
+                        overlayVisible=True, overlayTranscript=True, sharedTrayMenu=True, icon=True)
         finally:
             desktop.shutdown()
             qt.processEvents()
@@ -259,19 +292,12 @@ def run_probe(output: Path | None = None, server_url: str | None = None):
     from PySide6.QtMultimedia import QAudioDecoder, QMediaDevices, QSoundEffect
     from PySide6.QtWidgets import QApplication
     from voice_stt_client.ui.feedback import resolve_sound_asset
-    from voice_stt_client.ui.overlay import TranscriptOverlay
-    from voice_stt_client.ui.tray import create_status_icon
 
     qt = QApplication.instance() or QApplication([])
     audio_output_available = bool(QMediaDevices.audioOutputs())
     config = AppConfig._load_single(DEFAULT_CONFIG_PATH)
-    overlay = TranscriptOverlay(config.overlay)
     sounds, effects = {}, []
     try:
-        overlay.show_transcript('V2 packaging probe', False)
-        qt.processEvents()
-        if not overlay.isVisible() or create_status_icon('#35c759').isNull():
-            raise RuntimeError('Qt widgets/icon did not initialize')
         for name, value in vars(config.feedback).items():
             if name.endswith('_sound') and value:
                 path = resolve_sound_asset(value)
@@ -327,7 +353,7 @@ def run_probe(output: Path | None = None, server_url: str | None = None):
             packageRoot=str(Path(__file__).resolve().parent), cwd=str(Path.cwd()),
             frozen=bool(getattr(sys, 'frozen', False)), configUrl=config.server.url,
             sounds=sounds, resources=resource_hashes, hello=hello.to_mapping(),
-            gui=dict(platform=qt.platformName(), overlayVisible=overlay.isVisible(), icon=True,
+            gui=dict(platform=qt.platformName(),
                 audioOutputAvailable=audio_output_available,
                 soundLoadMode='QSoundEffect' if audio_output_available else 'QAudioDecoder',
                 playbackTest='NOT_RUN', **composed_gui_probe(qt, config)))
@@ -341,5 +367,4 @@ def run_probe(output: Path | None = None, server_url: str | None = None):
         for effect in effects:
             effect.stop()
             effect.deleteLater()
-        overlay.close()
         qt.processEvents()

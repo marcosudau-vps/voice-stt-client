@@ -51,6 +51,9 @@ class SettingDefinition:
 def get_config_value(config: AppConfig, path: str) -> Any:
     value: Any = config
     for part in path.split("."):
+        if isinstance(value, dict):
+            value = value[part]
+            continue
         if not hasattr(value, part):
             raise KeyError(path)
         value = getattr(value, part)
@@ -61,9 +64,17 @@ def set_config_value(config: AppConfig, path: str, value: Any) -> None:
     parts = path.split(".")
     target: Any = config
     for part in parts[:-1]:
+        if isinstance(target, dict):
+            target = target[part]
+            continue
         if not hasattr(target, part):
             raise KeyError(path)
         target = getattr(target, part)
+    if isinstance(target, dict):
+        if parts[-1] not in target:
+            raise KeyError(path)
+        target[parts[-1]] = value
+        return
     if not hasattr(target, parts[-1]):
         raise KeyError(path)
     setattr(target, parts[-1], value)

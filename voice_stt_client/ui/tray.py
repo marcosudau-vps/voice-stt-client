@@ -134,6 +134,10 @@ class TrayController(QObject):
         self.quit_action.triggered.connect(on_quit)
         self.menu.addAction(self.quit_action)
 
+        for name in ("status", "toggle", "reinsert_last", "mute", "reconnect_device",
+                     "reconnect_server", "logs", "settings", "led_sink", "quit"):
+            getattr(self, f"{name}_action").setObjectName(f"tray.{name}")
+
         self.tray.setContextMenu(self.menu)
         self._v2_icon = None
         if dynamic_v2_icon:
@@ -321,6 +325,7 @@ class TrayController(QObject):
     def _set_history_placeholder(self, text: str) -> None:
         self.history_menu.clear()
         action = QAction(text, self.history_menu)
+        action.setObjectName("tray.history.status")
         action.setEnabled(False)
         self.history_menu.addAction(action)
 
@@ -333,6 +338,7 @@ class TrayController(QObject):
 
         for entry in entry_list:
             action = QAction(format_history_label(entry), self.history_menu)
+            action.setObjectName(f"tray.history.entry.{entry.id}")
             action.setData(entry.id)
             action.triggered.connect(
                 lambda checked=False, entry_id=entry.id: self._on_reinsert_entry(

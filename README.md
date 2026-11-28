@@ -12,10 +12,14 @@ qualifiziert den V2-only-Kandidaten; unabhängige Abnahme und menschliche
 ## Einrichtung und Start
 
 Windows 10/11, Python 3.12; der qualifizierte EXE-Build verwendet 3.12.10.
-In einer bestehenden Projektumgebung:
+Die lokal qualifizierten Wheels für DSW 1.2.0, Dynamic Icon Engine 0.2.0 und
+Floating Overlay Widget 0.1.1 werden mit geprüftem SHA-256 installiert. In einer
+bestehenden Projektumgebung:
 
 ```powershell
+.\venv\Scripts\python.exe scripts/install_ui_wheels.py --wheelhouse C:\Pfad\wheelhouse
 .\venv\Scripts\python.exe -m pip install -r requirements.txt
+.\venv\Scripts\python.exe -m pip check
 .\venv\Scripts\python.exe -m voice_stt_client
 .\venv\Scripts\python.exe -m voice_stt_client --headless
 .\venv\Scripts\python.exe -m voice_stt_client --config C:\Pfad\client.yaml
@@ -34,10 +38,15 @@ reguläre Instanzen; globale Hotkeys verwenden Win32.
   die konfigurierte Aktion ausführen (Refresh, Fertigstellen, Abbrechen oder keine).
 - Secondary (`Ctrl+Shift+Enter`): die unabhängig konfigurierte zweite Aktion.
 - Reinsertion (`Ctrl+Alt+Space`): letzten Finaltext erneut einfügen.
-- Wake-Pause und Overlay-Hotkey sind optional. Rollen bleiben auch bei Wake-only
+- Wake-Pause, Overlay-Sichtbarkeit und Ein-/Ausklappen der Textfläche haben
+  optionale Hotkeys. Rollen bleiben auch bei Wake-only
   registriert; global deaktivierte Hotkeys werden nicht registriert.
 - Tray: Status, primäre Diktataktion, Mikrofonmute, Geräte-/Server-Reconnect,
   Verlauf, Einstellungen, Logs und Beenden.
+- Overlay: Den Statuskreis ziehen, per Doppelklick den Text ein-/ausklappen
+  und per Rechtsklick die Tray-Aktionen oder den Lesemodus öffnen. Im passiven
+  Modus gehen Maus und Mausrad durch die Textfläche. Darstellung und
+  Automatik stehen unter Einstellungen → Erscheinungsbild.
 
 Die V2-Einstellungen zeigen lokale Trigger/Hotkeys, schemaabhängige Sessionwerte
 und Serververwaltung mit getrenntem Admin-Key. Lokale Unterseiten bieten Verlauf,
@@ -82,6 +91,9 @@ Builds, Ressourcen und installierte Wheel-GUI und stellt Kandidatenartefakte ber
 Builds lösen keine Veröffentlichung, Tags oder Merges aus.
 
 [Runtimevertrag](docs/protocol-v2-runtime.md), [Paketierung](docs/protocol-v2-release.md).
+CI benötigt die drei qualifizierten UI-Wheels über die zugehörigen HTTPS-Quellen
+oder über PyPI mit denselben Prüfsummen. Der Release-Preflight prüft die
+öffentliche Installierbarkeit aller drei Abhängigkeiten.
 Abschließende Paarqualifikation AP-IV2-010 und reale ASR-/Wake-/Hardware-/Clipboard-
 und Langlaufqualifikation AP-IV2-020 sowie Server-Distributed bleiben offen.
 Historische V1-Protokollquellen unter `server-docs-for-client-development/` sind

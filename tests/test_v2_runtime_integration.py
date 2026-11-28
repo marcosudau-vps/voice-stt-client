@@ -200,12 +200,15 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
 
     async def test_multiple_activations_background_final_and_history_before_paste(self):
         r, s, backend, decisions, _ = await self.start()
+        publications = []
+        r.on_snapshot_change = publications.append
         self.assertTrue((await r.primary_dictation_action()).success)
         s.emit_event(p.EventType.RECORDING_STARTED)
         s.phase('segment_active')
         s.emit_event(p.EventType.INTERIM, text='synthetic interim')
         await until(lambda: bool(r.feedback._v2_snapshot.previews))
         self.assertEqual(backend.set_calls, [])
+        self.assertFalse(any(view.confirmed_finals for view in publications))
         s.emit_event(p.EventType.RECORDING_ENDED)
         s.emit_event(p.EventType.TRANSCRIPTION_ACCEPTED)
         s.finish()
@@ -217,9 +220,15 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         entries = r.get_recent_entries()
         self.assertEqual((entries[0].activation_id, entries[0].segment_id), (A, S))
         self.assertEqual(r.mirror.mirror.view.input.activation_id, B)
+        finals = [result for view in publications for result in view.confirmed_finals]
+        self.assertEqual([(result.activation_id, result.segment_id, result.text) for result in finals],
+                         [(A, S, 'synthetic final')])
+        self.assertEqual([view.publication for view in publications],
+                         list(range(1, len(publications) + 1)))
         s.push(final.to_mapping())
         await asyncio.sleep(.03)
         self.assertEqual(len(backend.set_calls), 1)
+        self.assertEqual(sum(len(view.confirmed_finals) for view in publications), 1)
         self.assertEqual(len(entries), 1)
         self.assertEqual(r.reinsert_last().status.value, 'queued')
         await until(lambda: len(backend.set_calls) == 2)

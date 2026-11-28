@@ -1,3 +1,11 @@
+## AP-FINAL-UI · Lokale Übergabe
+
+Die lokale Arbeitsakte liegt unter `../arbeitsdateien/01_final_ui`. Der
+interaktive Offline-Test der V2-Komposition startet mit
+`.\venv\Scripts\python.exe -m scripts.manual_test_v2_main_window --overlay --state aufnahme`.
+Der Frozen-Smoke verwendet `--verify-gui-runtime`. Der Bericht ordnet
+Build, Testprotokolle, Screenshots und Git-Nachweise dem Kandidaten zu.
+
 ## AP-04C_03 · Lokale Übergabe
 
 Isolierter System-Theme-Demo-Start im Integrationscheckout mit .\venv\Scripts\python.exe -m scripts.manual_test_v2_main_window. Für den Paket-Smoke steht der EXE-Parameter --verify-gui-runtime zur Verfügung. Für eine Entwicklungsinstallation vor pip install -r requirements-dev.txt den Installer scripts/install_dsw_wheel.py mit --wheel und dem freigegebenen DSW-Wheel ausführen. Der Bericht und die genaue Artefaktzuordnung liegen in ..\nachweise\AP-04C_03.

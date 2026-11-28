@@ -114,7 +114,6 @@ class DesktopApplication(QObject):
         if bridge is None:
             raise TypeError("DesktopApplication is the shared shell; use V2DesktopApplication")
         self.bridge = bridge
-        self.overlay = TranscriptOverlay(config.overlay)
         self.sound_feedback = SoundFeedback(config.feedback, self)
         self.led_feedback = led_feedback or LedFeedback(
             config.led,
@@ -153,6 +152,7 @@ class DesktopApplication(QObject):
             parent=self,
             dynamic_v2_icon=self._dynamic_v2_tray_icon,
         )
+        self.overlay = self._create_overlay(config)
         self._led_watch = QTimer(self)
         self._led_watch.setInterval(10_000)
         self._led_watch.timeout.connect(self._review_led_availability)
@@ -175,6 +175,9 @@ class DesktopApplication(QObject):
         self.application.aboutToQuit.connect(self.shutdown)
 
 
+
+    def _create_overlay(self, config):
+        return TranscriptOverlay(config.overlay)
 
     def start(self) -> bool:
         if self._started:

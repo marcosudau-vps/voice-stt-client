@@ -356,14 +356,16 @@ class V2HotkeyManager(GlobalHotkeyManager):
     """
 
     def __init__(self, config: ControlConfig, *, on_control, on_reinsert_last=None,
-                 on_overlay_toggle=None, backend=None, application=None, observability=NULL_INGRESS):
+                 on_overlay_toggle=None, on_overlay_expand=None, backend=None, application=None,
+                 observability=NULL_INGRESS):
         # Reuse the established checked backend, native filter and lifecycle.
         super().__init__(toggle_key="Ctrl+Shift+Space", reinsert_last_key="Ctrl+Alt+Space",
                          on_toggle=lambda: None, on_reinsert_last=lambda: None,
                          enabled=config.enabled, backend=backend, application=application,
                          observability=observability)
         self._on_control = on_control
-        self._utilities = {"reinsert_last": on_reinsert_last, "overlay_toggle": on_overlay_toggle}
+        self._utilities = {"reinsert_last": on_reinsert_last, "overlay_toggle": on_overlay_toggle,
+                           "overlay_expand": on_overlay_expand}
         self._applying = False
         self.rollback_failure = None
         self.config = config
@@ -375,7 +377,8 @@ class V2HotkeyManager(GlobalHotkeyManager):
                           (ControlSlot.SECONDARY, config.secondary_key),
                           (ControlSlot.WAKE_PAUSE, config.wake_pause_key),
                           ("reinsert_last", config.reinsert_last_key),
-                          ("overlay_toggle", config.overlay_toggle_key)):
+                          ("overlay_toggle", config.overlay_toggle_key),
+                          ("overlay_expand", config.overlay_expand_key)):
             if not key:
                 continue
             callback = (lambda slot=role: self._on_control(slot)) if isinstance(role, ControlSlot) else self._utilities[role]

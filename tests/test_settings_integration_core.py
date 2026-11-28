@@ -62,7 +62,17 @@ class ManualLoop:
 class InventoryTests(unittest.TestCase):
     def test_inventory_is_derived_from_the_real_authorities(self):
         refs = inventory.required_refs()
-        self.assertEqual(len(inventory.local_definitions()), 35)
+        from floating_overlay_widget.config import FIELD_SPECS
+        overlay = {"v2_overlay.visible", "v2_overlay.show_realtime_text"} | {
+            f"v2_overlay.appearance.{name}" for name in FIELD_SPECS
+        }
+        self.assertEqual({path for path in refs["local"] if path.startswith("v2_overlay.")}, overlay)
+        self.assertEqual(len(refs["local"] - overlay), 27)
+        from voice_stt_client.core.v2_overlay_config import OVERLAY_PREFERENCES
+        for name, spec in FIELD_SPECS.items():
+            saved = OVERLAY_PREFERENCES[name]
+            for field in ("kind", "default", "minimum", "maximum", "unit", "choices"):
+                self.assertEqual(getattr(saved, field), getattr(spec, field), (name, field))
         self.assertEqual(refs["control"], {f.name for f in dataclasses.fields(ControlConfig)})
         self.assertEqual(refs["profile"], {"manual", "wake_word"})
         self.assertEqual(refs["session"], set(SESSION_KEYS))
