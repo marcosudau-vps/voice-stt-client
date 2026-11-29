@@ -12,11 +12,19 @@ import tarfile
 import zipfile
 import urllib.error
 import urllib.request
+import sys
 from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.artifact_names import BuildLabel
 
 
 PROJECT = "voice-stt-client"
 VERSION = (Path(__file__).resolve().parents[1] / 'VERSION').read_text(encoding='utf8').strip()
+# Only qualified release names (scripts/artifact_names.py, no dev suffix).
+RELEASE_LABEL = BuildLabel(VERSION, "release", "unknown", None)
+EXE_KINDS = ("setup", "portable")
 
 
 def sha256(path: Path) -> str:
@@ -32,15 +40,12 @@ def candidate_files(directory: Path) -> dict[str, Path]:
         "wheel": f"voice_stt_client-{VERSION}-py3-none-any.whl",
         "sdist": f"voice_stt_client-{VERSION}.tar.gz",
     }
+    expected.update({kind: RELEASE_LABEL.exe_name(kind) for kind in EXE_KINDS})
     found = {kind: list(directory.rglob(name)) for kind, name in expected.items()}
-    exe = list(directory.rglob("voice-stt-client.exe")) + list(
-        directory.rglob(f"voice-stt-client-v{VERSION}-windows-x64.exe")
-    )
-    found["exe"] = exe
     if any(len(matches) != 1 for matches in found.values()):
         raise ValueError(f"candidate must contain exactly one of each expected artifact: {expected}")
-    all_products = [p for p in directory.rglob("*") if p.is_file() and p.suffix in {".exe", ".whl", ".gz"}]
-    if len(all_products) != 3:
+    all_products = [p for p in directory.rglob("*") if p.is_file() and p.suffix.lower() in {".exe", ".whl", ".gz"}]
+    if len(all_products) != len(expected):
         raise ValueError("candidate contains unexpected executable or Python distribution")
     return {kind: matches[0] for kind, matches in found.items()}
 
@@ -53,7 +58,8 @@ def validate_distributions(files: dict[str, Path], expected_commit: str | None =
         'voice_stt_client/resources/protocol-v2-client-fixtures.json',
         'voice_stt_client/resources/protocol-v2-provenance.json',
         'voice_stt_client/ui/settings_v2/resources/catalog_bindings.json',
-        'voice_stt_client/ui/settings_v2/resources/layout.json'}
+        'voice_stt_client/ui/settings_v2/resources/layout.json',
+        'voice_stt_client/assets/icons/VoiceSTT.ico'}
     for kind in ('wheel', 'sdist'):
         if kind == 'wheel':
             with zipfile.ZipFile(files[kind]) as archive:
@@ -70,7 +76,10 @@ def validate_distributions(files: dict[str, Path], expected_commit: str | None =
             parts = Path(name).parts
             if (name.startswith(('core/', 'ui/', 'tests/', 'ARBEITSDATEIEN/'))
                     or any(part in {'.env', 'client.log', '__pycache__'} for part in parts)
-                    or 'simulator' in name.lower() or name.endswith(('.sqlite', '.db', '.pyc'))):
+                    or 'simulator' in name.lower() or name.endswith(('.sqlite', '.db', '.pyc'))
+                    # A Python distribution is the "source" variant: a frozen
+                    # variant marker inside it would turn it portable/installed.
+                    or name.endswith('distribution_variant.json')):
                 raise ValueError(f'{kind} contains forbidden file: {name}')
         identity = json.loads(content['voice_stt_client/build_identity.json'])
         if (identity.get('schemaVersion') != 1 or identity.get('version') != VERSION

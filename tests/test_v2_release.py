@@ -125,6 +125,7 @@ class BuildIdentity(unittest.TestCase):
                 content[path.relative_to(ROOT).as_posix()] = path.read_bytes()
             content['voice_stt_client/config.yaml'] = DEFAULT_CONFIG_PATH.read_bytes()
             for index in range(8): content[f'voice_stt_client/assets/{index}.wav'] = b'fixture'
+            content['voice_stt_client/assets/icons/VoiceSTT.ico'] = (ROOT/'voice_stt_client/assets/icons/VoiceSTT.ico').read_bytes()
             identity = dict(schemaVersion=1, version=__version__, clientCommit='d'*40,
                 sourceCommit='d'*40, sourceDirty=False)
             def archives(extra=None, dirty=False):
@@ -142,7 +143,8 @@ class BuildIdentity(unittest.TestCase):
             archives()
             self.assertEqual(validate_distributions(files, 'd'*40)['wheel'], identity)
             with self.assertRaises(ValueError): validate_distributions(files, 'e'*40)
-            for extra in ('core/legacy.py', 'ui/legacy.py', 'voice_stt_client/.env', 'voice_stt_client/history.db', 'tests/test_fake.py'):
+            for extra in ('core/legacy.py', 'ui/legacy.py', 'voice_stt_client/.env', 'voice_stt_client/history.db', 'tests/test_fake.py',
+                    'voice_stt_client/distribution_variant.json'):
                 archives(extra)
                 with self.subTest(extra=extra), self.assertRaises(ValueError): validate_distributions(files)
             archives(dirty=True)

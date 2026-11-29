@@ -106,6 +106,8 @@ def build_argument_parser() -> argparse.ArgumentParser:
         help=argparse.SUPPRESS,
     )
     parser.add_argument('--verification-output', type=Path, help=argparse.SUPPRESS)
+    parser.add_argument('--verify-data-layout', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--verification-write', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--verification-server', help=argparse.SUPPRESS)
     return parser
 
@@ -132,6 +134,11 @@ def main(argv: Optional[list[str]] = None) -> int:
             if sys.stderr is not None:
                 print('GUI packaging probe failed: '+str(exc), file=sys.stderr)
             return 1
+
+    if args.verify_data_layout:
+        # Unattended qualification of the real build's stores; no dialog.
+        from voice_stt_client.data_layout_probe import run_data_layout_probe
+        return run_data_layout_probe(args.verification_output, write=args.verification_write)
 
     # Portable creates and proves its Data folder before anything is read or
     # written; an unusable location stops here instead of falling back.

@@ -13,6 +13,16 @@ PYSIDE_DIR = Path(PySide6.__file__).resolve().parent
 version_file = os.environ.get("VOICE_STT_VERSION_FILE")
 if not version_file:
     raise RuntimeError("VOICE_STT_VERSION_FILE must be provided by scripts/build.py")
+# AP-FINAL-DELIVERY: scripts/build.py names every EXE through
+# scripts/artifact_names.py and chooses the variant; the spec never invents a
+# name of its own. onedir is the Setup payload, portable the single-file EXE.
+build_kind = os.environ.get("VOICE_STT_BUILD_KIND")
+exe_name = os.environ.get("VOICE_STT_EXE_NAME")
+variant_file = os.environ.get("VOICE_STT_VARIANT_FILE")
+if build_kind not in {"onedir", "portable"} or not exe_name or not variant_file:
+    raise RuntimeError("VOICE_STT_BUILD_KIND/EXE_NAME/VARIANT_FILE must be provided by scripts/build.py")
+APP_ICON = PACKAGE_ROOT / "assets" / "icons" / "VoiceSTT.ico"
+ONEDIR_FOLDER = "onedir"
 
 # The effect catalogues are data, not code: lefx.sets.<name>.package_file()
 # returns a path beside its own module, so the archives have to land at the same
@@ -35,6 +45,9 @@ a = Analysis(
         (str(PACKAGE_ROOT / "config.yaml"), "voice_stt_client"),
         (str(ROOT / "VERSION"), "voice_stt_client"),
         (os.environ['VOICE_STT_BUILD_IDENTITY_FILE'], "voice_stt_client"),
+        # Explicit, embedded variant marker (core/data_paths.py); never a file name.
+        (variant_file, "voice_stt_client"),
+        (str(APP_ICON), "voice_stt_client/assets/icons"),
         (str(PACKAGE_ROOT / 'resources'), 'voice_stt_client/resources'),
         (
             str(FEEDBACK_SOUNDS),
@@ -125,19 +138,12 @@ a.binaries += [
 
 pyz = PYZ(a.pure)
 
-exe = EXE(
-    pyz,
-    a.scripts,
-    a.binaries,
-    a.datas,
-    [],
-    name="voice-stt-client",
+common = dict(
+    name=exe_name,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=True,
-    upx_exclude=[],
-    runtime_tmpdir=None,
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
@@ -145,4 +151,22 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     version=version_file,
+    icon=str(APP_ICON),
 )
+
+if build_kind == "portable":
+    exe = EXE(
+        pyz,
+        a.scripts,
+        a.binaries,
+        a.datas,
+        [],
+        upx_exclude=[],
+        runtime_tmpdir=None,
+        **common,
+    )
+else:
+    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, **common)
+    # The folder keeps a short fixed name (MAX_PATH of deep Qt/PortAudio files);
+    # the label already names the enclosing dist/<label>/ folder and the EXE.
+    coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=True, upx_exclude=[], name=ONEDIR_FOLDER)

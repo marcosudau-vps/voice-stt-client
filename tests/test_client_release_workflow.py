@@ -30,6 +30,20 @@ class ClientReleaseWorkflowTests(unittest.TestCase):
         self.assertLess(public_check, prepare_bundle)
         self.assertIn("--expected-commit", preflight[prepare_bundle]["run"])
 
+    def test_ci_builds_versioned_release_products_with_pinned_nsis(self):
+        from scripts import installer
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn(installer.NSIS_URL, text)
+        self.assertIn("scripts/installer.py --extract-nsis", text)
+        self.assertIn("scripts/build.py --clean --release --installer --makensis", text)
+        self.assertIn('VoiceSTT-Client-Setup-$version.exe', text)
+        self.assertIn('VoiceSTT-Client-Portable-$version.exe', text)
+        self.assertIn("client_release_guard.py candidate --dir candidate", text)
+        release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn('"candidate/VoiceSTT-Client-Setup-${version}.exe"', release)
+        self.assertIn("assert len(files)==4", release)
+        self.assertNotIn("mv ", release)
+
     def test_tag_last_and_no_tag_push_trigger(self):
         text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("workflow_dispatch:", text)

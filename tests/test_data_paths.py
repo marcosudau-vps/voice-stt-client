@@ -222,6 +222,34 @@ class PortableChildProcessTests(unittest.TestCase):
             self.assertEqual(list(foreign_cwd.iterdir()), [])
 
 
+class DataLayoutProbeTests(unittest.TestCase):
+    def test_probe_writes_and_rereads_every_store_in_an_isolated_home(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("VOICESTT_", "QT_"))}
+            env.update(VOICESTT_CLIENT_HOME=str(root / "home"), LOCALAPPDATA=str(root / "local"),
+                       QT_QPA_PLATFORM="offscreen", PYTHONPATH=str(ROOT))
+            runs = []
+            for write in (True, False):
+                out = root / f"probe-{write}.json"
+                command = [sys.executable, "-m", "voice_stt_client", "--verify-data-layout",
+                           "--verification-output", str(out)] + (["--verification-write"] if write else [])
+                result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=120)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                runs.append(json.loads(out.read_text(encoding="utf-8")))
+            written, reread = runs
+            self.assertEqual(written["variant"], "source")
+            self.assertEqual(reread["overlayOpacity"], 0.37)
+            self.assertEqual(reread["historyProbeEntries"], 1)
+            home = (root / "home").resolve()
+            for key in ("configPath", "historyDb", "cursorPath", "logDir"):
+                self.assertTrue(Path(reread[key]).resolve().is_relative_to(home), (key, reread[key]))
+            self.assertEqual(reread["environmentOverrides"], ["VOICESTT_CLIENT_HOME"])
+            # Source/installed keep registry QSettings, which the probe never writes.
+            self.assertEqual(reread["qtSettingsFormat"], "NativeFormat")
+            self.assertIsNone(reread["qtProbeValue"])
+
+
 class SourceDefaultsTests(unittest.TestCase):
     def test_source_defaults_unchanged(self):
         from voice_stt_client.core import config

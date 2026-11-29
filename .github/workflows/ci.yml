@@ -64,14 +64,35 @@ jobs:
       - name: Compile all Python modules
         run: python -m compileall -q voice_stt_client scripts tests
 
-      - name: Build and smoke-test executable
-        run: python scripts/build.py --clean
+      - name: Fetch pinned official NSIS 3.13
+        shell: pwsh
+        run: |
+          # Hash-pinned in scripts/installer.py; extraction refuses any other archive.
+          $zip = Join-Path $env:RUNNER_TEMP "nsis-3.13.zip"
+          Invoke-WebRequest -Uri "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip" -OutFile $zip -UserAgent "Wget"
+          python scripts/installer.py --extract-nsis $zip (Join-Path $env:RUNNER_TEMP "nsis")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build and smoke-test onedir, portable and setup
+        shell: pwsh
+        run: |
+          python scripts/build.py --clean --release --installer --makensis (Join-Path $env:RUNNER_TEMP "nsis/nsis-3.13/makensis.exe")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build and validate Python distributions
+        shell: pwsh
         run: |
           python -m build --sdist --wheel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m twine check dist/*.whl dist/*.tar.gz
-          python scripts/client_release_guard.py candidate --dir dist --expected-commit ${{ github.sha }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Stage exactly the four release products, by their built names.
+          $version = (Get-Content -Raw VERSION).Trim()
+          New-Item -ItemType Directory -Path candidate | Out-Null
+          Copy-Item "dist/$version/VoiceSTT-Client-Setup-$version.exe", "dist/$version/VoiceSTT-Client-Portable-$version.exe", "dist/$version/build-info.json" candidate/
+          Copy-Item dist/*.whl, dist/*.tar.gz candidate/
+          python scripts/client_release_guard.py candidate --dir candidate --expected-commit ${{ github.sha }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Smoke-test installed wheel namespace and resources
         shell: pwsh
@@ -103,9 +124,7 @@ jobs:
         with:
           name: voice-stt-client-v${{ steps.version.outputs.version }}-release-candidates
           path: |
-            dist/voice-stt-client.exe
-            dist/*.whl
-            dist/*.tar.gz
+            candidate/
           if-no-files-found: error
           retention-days: 14
           compression-level: 0

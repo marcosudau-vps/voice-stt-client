@@ -211,8 +211,10 @@ def run_local_gate() -> None:
         capture=False,
         env=env,
     )
-    step("building and smoke-testing the Windows executable")
-    run([sys.executable, "scripts/build.py", "--clean"], capture=False, env=env)
+    step("building and smoke-testing the Windows onedir and portable executables")
+    # Qualified release names only (clean exact commit). The setup needs the
+    # hash-pinned NSIS (scripts/installer.py); CI builds it with --installer.
+    run([sys.executable, "scripts/build.py", "--clean", "--release"], capture=False, env=env)
     step("building and validating the PyPI distributions")
     run(
         [sys.executable, "-m", "build", "--sdist", "--wheel"],

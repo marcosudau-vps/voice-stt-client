@@ -7,6 +7,12 @@ from scripts import build
 
 
 class BuildScriptTests(unittest.TestCase):
+    def test_inherited_pythonpath_never_reaches_the_analysis(self):
+        stamps = dict(version=build.Path("v"), identity=build.Path("i"), variant=build.Path("m"))
+        with patch.dict(build.os.environ, {"PYTHONPATH": "C:/fremde/pakete"}):
+            env = build.pyinstaller_environment(stamps, "portable", "X")
+        self.assertEqual(env["PYTHONPATH"], str(build.REPO_ROOT / "scripts" / "pyinstaller_site"))
+
     def test_release_build_requires_qualified_python_patch(self) -> None:
         build.verify_build_python((3, 12, 10))
 
@@ -88,66 +94,160 @@ class BuildScriptTests(unittest.TestCase):
             ],
         )
 
+    def _isolated_build(self, run_side_effect, **kwargs):
+        import tempfile
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = build.Path(folder.name)
+        identity = {"schemaVersion": 1, "version": "1.2.3", "clientCommit": "a" * 40,
+                    "sourceCommit": "a" * 40, "sourceDirty": False}
+        with (
+            patch.object(build, "read_version", return_value="1.2.3"),
+            patch.object(build, "source_identity", return_value=identity),
+            patch.object(build, "DIST_DIR", root / "dist"),
+            patch.object(build, "BUILD_DIR", root / "build"),
+            patch.object(build, "run", side_effect=run_side_effect) as run_command,
+        ):
+            result = build.build(**kwargs)
+        return root, result, run_command
+
+    @staticmethod
+    def _fake_pyinstaller(calls):
+        def fake(command, *, env):
+            calls.append((list(command), dict(env)))
+            out = build.Path(command[command.index("--distpath") + 1])
+            stem = env["VOICE_STT_EXE_NAME"]
+            exe = out / "onedir" / f"{stem}.exe" if env["VOICE_STT_BUILD_KIND"] == "onedir" else out / f"{stem}.exe"
+            exe.parent.mkdir(parents=True, exist_ok=True)
+            exe.write_bytes(b"MZ")
+        return fake
+
     def test_build_invokes_bootstrap_instead_of_module_entrypoint(self) -> None:
+        import json
+        calls = []
+        seen = {}
+
         def check_stamp(command, *, env):
             identity_path = build.Path(env["VOICE_STT_BUILD_IDENTITY_FILE"])
             self.assertEqual(identity_path.name, "build_identity.json")
             self.assertNotEqual(identity_path.parent, build.BUILD_DIR)
             self.assertTrue(identity_path.is_file())
             self.assertEqual(identity_path.parent, build.Path(env["VOICE_STT_VERSION_FILE"]).parent)
+            variant = json.loads(build.Path(env["VOICE_STT_VARIANT_FILE"]).read_text(encoding="utf-8"))
+            seen[env["VOICE_STT_BUILD_KIND"]] = (variant, env["VOICE_STT_EXE_NAME"],
+                                                 build.Path(env["VOICE_STT_VERSION_FILE"]).read_text(encoding="utf-8"))
+            self._fake_pyinstaller(calls)(command, env=env)
 
+        root, artifacts, _ = self._isolated_build(check_stamp, smoke_test=False)
+        self.assertEqual(len(calls), 2)
+        for command, environment in calls:
+            self.assertFalse(build.Path(environment["VOICE_STT_BUILD_IDENTITY_FILE"]).exists())
+            self.assertEqual(command[1:3], ["-c", build.PYINSTALLER_BOOTSTRAP])
+            self.assertNotIn("-m", command)
+            self.assertEqual(environment["PYTHONPATH"], str(build.REPO_ROOT / "scripts" / "pyinstaller_site"))
+        self.assertEqual(seen["onedir"][0], {"schemaVersion": 1, "variant": "installed"})
+        self.assertEqual(seen["portable"][0], {"schemaVersion": 1, "variant": "portable"})
+        self.assertEqual(seen["onedir"][1], "VoiceSTT-Client-1.2.3-dev-aaaaaaa")
+        self.assertEqual(seen["portable"][1], "VoiceSTT-Client-Portable-1.2.3-dev-aaaaaaa")
+        self.assertIn("OriginalFilename', 'VoiceSTT-Client-Portable-1.2.3-dev-aaaaaaa.exe'", seen["portable"][2])
+        out = root / "dist" / "1.2.3-dev-aaaaaaa"
+        self.assertEqual(artifacts["app"],
+                         out / "onedir" / "VoiceSTT-Client-1.2.3-dev-aaaaaaa.exe")
+        self.assertEqual(artifacts["portable"], out / "VoiceSTT-Client-Portable-1.2.3-dev-aaaaaaa.exe")
+        info = json.loads((out / "build-info.json").read_text(encoding="utf-8"))
+        self.assertEqual((info["label"], info["mode"]), ("1.2.3-dev-aaaaaaa", "dev"))
+        self.assertIn("VoiceSTT-Client-Portable-1.2.3-dev-aaaaaaa.exe", (out / "SHA256SUMS.txt").read_text())
+
+    def test_existing_build_output_is_never_overwritten(self) -> None:
+        calls = []
+        root, _, _ = self._isolated_build(self._fake_pyinstaller(calls), smoke_test=False)
+        info = root / "dist" / "1.2.3-dev-aaaaaaa" / "build-info.json"
+        before = info.read_bytes()
         with (
             patch.object(build, "read_version", return_value="1.2.3"),
-            patch.object(build, "render_windows_version_info", return_value="info"),
-            patch.object(build, "run", side_effect=check_stamp) as run_command,
-            patch.object(build, "EXE_PATH") as exe_path,
+            patch.object(build, "source_identity", return_value={
+                "schemaVersion": 1, "version": "1.2.3", "clientCommit": "a" * 40,
+                "sourceCommit": "a" * 40, "sourceDirty": False}),
+            patch.object(build, "DIST_DIR", root / "dist"),
+            patch.object(build, "run", side_effect=AssertionError("must not run")),
         ):
-            exe_path.is_file.return_value = True
-            exe_path.stat.return_value.st_size = 1
-            exe_path.read_bytes.return_value = b"x"
-            exe_path.relative_to.return_value = exe_path
-            build.build(smoke_test=False)
+            with self.assertRaisesRegex(build.BuildError, "never overwritten"):
+                build.build(smoke_test=False)
+        self.assertEqual(info.read_bytes(), before)
 
-        command = run_command.call_args.args[0]
-        environment = run_command.call_args.kwargs["env"]
-        self.assertFalse(build.Path(environment["VOICE_STT_BUILD_IDENTITY_FILE"]).exists())
-        self.assertEqual(command[1:3], ["-c", build.PYINSTALLER_BOOTSTRAP])
-        self.assertNotIn("-m", command)
-        self.assertEqual(
-            environment["PYTHONPATH"].split(build.os.pathsep)[0],
-            str(build.REPO_ROOT / "scripts" / "pyinstaller_site"),
-        )
+    def test_release_mode_refuses_dirty_sources(self) -> None:
+        with (
+            patch.object(build, "read_version", return_value="1.2.3"),
+            patch.object(build, "source_identity", return_value={
+                "schemaVersion": 1, "version": "1.2.3", "clientCommit": "unknown",
+                "sourceCommit": "a" * 40, "sourceDirty": True}),
+            patch.object(build, "run", side_effect=AssertionError("must not run")),
+        ):
+            with self.assertRaisesRegex(build.BuildError, "clean, exact client commit"):
+                build.build(smoke_test=False, release=True)
+
+    def test_clean_removes_only_the_work_folder(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root = build.Path(folder)
+            with patch.object(build, "REPO_ROOT", root), patch.object(build, "BUILD_DIR", root / "build"):
+                (root / "build").mkdir()
+                (root / "dist" / "1.0.0").mkdir(parents=True)
+                build.clean_outputs()
+                self.assertFalse((root / "build").exists())
+                self.assertTrue((root / "dist" / "1.0.0").is_dir())
+                with self.assertRaises(build.BuildError):
+                    build._validated_output_dir(root / "dist")
 
     def test_frozen_smoke_checks_version_and_gui_runtime(self) -> None:
-        completed = type("Completed", (), {"returncode": 0})()
-        def smoke(command, *args, **kwargs):
-            if "--verification-output" in command:
-                import json
-                build.Path(command[-1]).write_text(json.dumps({"result":"PASS", "buildIdentity":{"clientCommit":"a"*40}}))
-            return completed
-        with (
-            patch.object(build, "read_version", return_value="1.2.3"),
-            patch.object(build, "render_windows_version_info", return_value="info"),
-            patch.object(build, "run"),
-            patch.object(build, "verify_frozen_feedback_assets"),
-            patch("runpy.run_path", return_value={"identity": lambda: {"clientCommit": "a"*40}}),
-            patch.object(build, "run_frozen_smoke", side_effect=smoke) as run_process,
-            patch.object(build, "EXE_PATH") as exe_path,
-        ):
-            exe_path.is_file.return_value = True
-            exe_path.stat.return_value.st_size = 1
-            exe_path.read_bytes.return_value = b"x"
-            exe_path.relative_to.return_value = exe_path
-            build.build(smoke_test=True)
+        import json
+        calls, commands = [], []
+        icon = build.sha256_file(build.ICON_FILE)
 
-        smoke_commands = [call.args[0] for call in run_process.call_args_list]
+        def smoke(command, folder, env, **kwargs):
+            commands.append(list(command))
+            if "--verification-output" in command:
+                exe = build.Path(command[0])
+                portable = "Portable" in exe.name
+                build.Path(command[-1]).write_text(json.dumps({
+                    "result": "PASS", "buildIdentity": {"clientCommit": "a" * 40},
+                    "distribution": {"variant": "portable" if portable else "installed", "iconSha256": icon,
+                                     "iconSizes": [16, 20, 24, 32, 40, 48, 64, 96, 128, 256],
+                                     "dataHome": str(exe.resolve().parent / "Data")}}))
+            self.assertNotEqual(build.Path(folder), build.REPO_ROOT)
+            return type("Completed", (), {"returncode": 0, "stdout": ""})()
+
+        with (
+            patch.object(build, "verify_frozen_feedback_assets"),
+            patch.object(build, "run_frozen_smoke", side_effect=smoke),
+        ):
+            _, artifacts, _ = self._isolated_build(self._fake_pyinstaller(calls), smoke_test=True)
         self.assertEqual(
-            [c[:2] for c in smoke_commands],
-            [
-                [str(exe_path), "--version"],
-                [str(exe_path), "--verify-gui-runtime"],
-            ],
+            [c[:2] for c in commands],
+            [[str(artifacts["app"]), "--version"], [str(artifacts["app"]), "--verify-gui-runtime"],
+             [str(artifacts["portable"]), "--version"], [str(artifacts["portable"]), "--verify-gui-runtime"]],
         )
+
+    def test_probe_verification_rejects_wrong_identity_variant_and_icon(self) -> None:
+        import copy
+        from scripts import artifact_names
+        label = artifact_names.BuildLabel("1.2.3", "dev", "a" * 40, None)
+        exe = build.Path(build.tempfile.gettempdir()) / "no-such-dir-voice-stt" / "x.exe"
+        good = {"result": "PASS", "buildIdentity": {"clientCommit": "a" * 40},
+                "distribution": {"variant": "portable", "iconSha256": build.sha256_file(build.ICON_FILE),
+                                 "iconSizes": [16, 20, 24, 32, 40, 48, 64, 96, 128, 256],
+                                 "dataHome": str(exe.resolve().parent / "Data")}}
+        build.verify_probe(good, kind="portable", label=label, exe_path=exe)
+        for path, value in ((("buildIdentity", "clientCommit"), "b" * 40), (("distribution", "variant"), "installed"),
+                            (("distribution", "iconSha256"), "0" * 64), (("distribution", "iconSizes"), [16, 32]),
+                            (("distribution", "dataHome"), "C:/elsewhere/Data")):
+            bad = copy.deepcopy(good)
+            bad[path[0]][path[1]] = value
+            with self.assertRaises(build.BuildError, msg=path):
+                build.verify_probe(bad, kind="portable", label=label, exe_path=exe)
+        dirty = artifact_names.BuildLabel("1.2.3", "dirty", "a" * 40, "20261129T120000Z")
+        with self.assertRaisesRegex(build.BuildError, "must not claim a clean commit"):
+            build.verify_probe(good, kind="portable", label=dirty, exe_path=exe)
 
     def test_smoke_timeout_kills_bootloader_tree_before_cleanup(self) -> None:
         from unittest.mock import MagicMock
@@ -179,7 +279,21 @@ class BuildScriptTests(unittest.TestCase):
         with patch("PyInstaller.archive.readers.CArchiveReader") as reader:
             reader.return_value.toc = {"voice_stt_client\\config.yaml": (0,)}
             with self.assertRaises(build.BuildError):
-                build.verify_frozen_feedback_assets(build.EXE_PATH)
+                build.verify_frozen_feedback_assets(build.Path("portable.exe"))
+
+    def test_expected_assets_include_variant_marker_and_icon(self) -> None:
+        expected = build.expected_package_assets()
+        self.assertIn("voice_stt_client/distribution_variant.json", expected)
+        self.assertIn("voice_stt_client/assets/icons/VoiceSTT.ico", expected)
+        self.assertIn("voice_stt_client/ui/settings_v2/resources/catalog_bindings.json", expected)
+
+    def test_spec_names_nothing_itself_and_embeds_icon(self) -> None:
+        spec_text = build.SPEC_FILE.read_text(encoding="utf-8")
+        self.assertNotIn('name="voice-stt-client"', spec_text)
+        self.assertIn('icon=str(APP_ICON)', spec_text)
+        self.assertIn('(variant_file, "voice_stt_client")', spec_text)
+        self.assertIn("COLLECT(", spec_text)
+        self.assertIn(f'ONEDIR_FOLDER = "{build.ONEDIR_FOLDER}"', spec_text)
 
 
 if __name__ == "__main__":

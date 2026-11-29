@@ -24,19 +24,35 @@ class ClientReleaseGuardTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.files = {
-            "exe": self.root / "voice-stt-client.exe",
+            "setup": self.root / f"VoiceSTT-Client-Setup-{VERSION}.exe",
+            "portable": self.root / f"VoiceSTT-Client-Portable-{VERSION}.exe",
             "wheel": self.root / f"voice_stt_client-{VERSION}-py3-none-any.whl",
             "sdist": self.root / f"voice_stt_client-{VERSION}.tar.gz",
         }
         for kind, path in self.files.items():
             path.write_bytes(kind.encode())
 
-    def test_candidate_has_exact_three_products(self):
+    def test_candidate_has_exact_four_release_named_products(self):
         self.assertEqual(candidate_files(self.root), self.files)
-        renamed = self.root / f"voice-stt-client-v{VERSION}-windows-x64.exe"
-        self.files["exe"].rename(renamed)
-        self.assertEqual(candidate_files(self.root)["exe"], renamed)
+        (self.root / "build-info.json").write_text("{}")  # provenance file is not a product
+        self.assertEqual(candidate_files(self.root), self.files)
         (self.root / "extra.exe").write_bytes(b"other")
+        with self.assertRaises(ValueError):
+            candidate_files(self.root)
+
+    def test_dev_legacy_or_missing_executables_are_refused(self):
+        for replacement in (f"VoiceSTT-Client-Portable-{VERSION}-dev-abcdef1.exe", "voice-stt-client.exe",
+                            f"voice-stt-client-v{VERSION}-windows-x64.exe", f"VoiceSTT-Client-{VERSION}.exe"):
+            with self.subTest(replacement=replacement):
+                folder = tempfile.TemporaryDirectory()
+                self.addCleanup(folder.cleanup)
+                root = Path(folder.name)
+                for kind, path in self.files.items():
+                    name = replacement if kind == "portable" else path.name
+                    (root / name).write_bytes(kind.encode())
+                with self.assertRaises(ValueError):
+                    candidate_files(root)
+        self.files["setup"].unlink()
         with self.assertRaises(ValueError):
             candidate_files(self.root)
 

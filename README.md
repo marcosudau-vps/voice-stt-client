@@ -26,8 +26,12 @@ bestehenden Projektumgebung:
 .\venv\Scripts\python.exe -m voice_stt_client --version
 ```
 
-Das installierte Wheel stellt `voice-stt-client` bereit. Die EXE unter
-`dist/voice-stt-client.exe` benötigt keine lokale Python-Installation.
+Das installierte Wheel stellt `voice-stt-client` bereit. `scripts/build.py`
+erzeugt unter `dist/<Version>[-dev-<Hash>]/` die versionierten Windows-Builds
+`VoiceSTT-Client-<VERSION>.exe` (onedir, Basis des Setups),
+`VoiceSTT-Client-Portable-<VERSION>.exe` und mit `--installer` das Setup
+`VoiceSTT-Client-Setup-<VERSION>.exe`; keine benötigt eine lokale
+Python-Installation (Details: `docs/WINDOWS_DELIVERY.md`).
 GUI und Headless verwenden dieselbe V2Runtime. Qt läuft im Main Thread,
 asyncio im eigenen Core-Thread. Ein nativer Windows-Mutex verhindert doppelte
 reguläre Instanzen; globale Hotkeys verwenden Win32.

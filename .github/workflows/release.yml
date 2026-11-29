@@ -71,14 +71,15 @@ jobs:
           set -euo pipefail
           python scripts/client_release_guard.py candidate --dir candidate --expected-commit "$SOURCE_COMMIT"
           mkdir -p release/windows release/python
-          find candidate -name 'voice-stt-client.exe' -exec cp '{}' "release/windows/voice-stt-client-v${version}-windows-x64.exe" \;
+          # Names are produced by the build itself (scripts/artifact_names.py); never renamed here.
+          cp "candidate/VoiceSTT-Client-Setup-${version}.exe" "candidate/VoiceSTT-Client-Portable-${version}.exe" release/windows/
           find candidate -name '*.whl' -exec cp '{}' release/python/ \;
           find candidate -name '*.tar.gz' -exec cp '{}' release/python/ \;
           python - <<'PY'
           import hashlib,pathlib
           root=pathlib.Path('release')
           files=sorted(p for p in root.rglob('*') if p.is_file())
-          assert len(files)==3
+          assert len(files)==4
           (root/'SHA256SUMS.txt').write_text(''.join(
               f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(root).as_posix()}\n"
               for p in files), encoding='ascii')
@@ -162,8 +163,8 @@ jobs:
           test "$(git rev-list -n1 "v${version}")" = "$expected"
           python scripts/client_release_guard.py verify --dir release
           (cd release && sha256sum -c SHA256SUMS.txt)
-          assets=("release/windows/voice-stt-client-v${version}-windows-x64.exe" release/python/*.whl release/python/*.tar.gz release/SHA256SUMS.txt)
-          test "${#assets[@]}" -eq 4
+          assets=("release/windows/VoiceSTT-Client-Setup-${version}.exe" "release/windows/VoiceSTT-Client-Portable-${version}.exe" release/python/*.whl release/python/*.tar.gz release/SHA256SUMS.txt)
+          test "${#assets[@]}" -eq 5
           verify_dir="$(mktemp -d)"
           trap 'rm -rf -- "$verify_dir"' EXIT
           if gh release view "v${version}" --json tagName >/dev/null 2>&1; then
@@ -178,7 +179,7 @@ jobs:
               fi
             done
           else
-            gh release create "v${version}" "${assets[@]}" --verify-tag --title "VoiceSTT Client ${version}" --notes 'Windows desktop executable plus Python wheel and source distribution.'
+            gh release create "v${version}" "${assets[@]}" --verify-tag --title "VoiceSTT Client ${version}" --notes 'Windows setup and portable executable plus Python wheel and source distribution.'
           fi
           for f in "${assets[@]}"; do
             name="$(basename "$f")"
