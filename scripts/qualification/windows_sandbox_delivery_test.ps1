@@ -183,12 +183,14 @@ if ($props) {
     Start-Sleep -Milliseconds 700
     $shell.SendKeys('^{TAB}^{TAB}^{TAB}^{TAB}')
     Start-Sleep -Seconds 1
-    $tab = $props.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
-        (New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty), 'Produktversion'))
     Shot 'exe-eigenschaften-details'
     $props.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
 }
-Check 'S2.properties_details_tab' ([bool]$props -and [bool]$tab) 'Explorer-Eigenschaften, Registerkarte Details (Feld Produktversion sichtbar)'
+# The property sheet's list exposes no UIA names; the screenshot shows the tab and
+# the same values are checked from VersionInfo below.
+Check 'S2.properties_dialog' ([bool]$props) 'Explorer-Eigenschaften geöffnet, Screenshot Registerkarte Details'
+$vi = (Get-Item $exe1).VersionInfo
+Check 'S2.version_info' ($vi.ProductName -eq 'Voice STT Client' -and $vi.ProductVersion -eq $v1.label -and $vi.CompanyName -eq 'marcosudau-vps' -and $vi.LegalCopyright -eq 'marcosudau-vps' -and $vi.OriginalFilename -eq $v1.app -and $vi.FileMajorPart -eq $v1.major -and $vi.FileMinorPart -eq $v1.minor -and $vi.FileBuildPart -eq $v1.patch) "$($vi.ProductName) | $($vi.ProductVersion) | $($vi.CompanyName) | $($vi.LegalCopyright) | $($vi.OriginalFilename)"
 
 # --- S3 installed smokes from a foreign cwd -------------------------------------------------------
 $before = File-List $InstDir

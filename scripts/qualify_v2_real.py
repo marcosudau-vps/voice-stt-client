@@ -184,6 +184,10 @@ def preflight(evidence):
     result['credentials'] = dict(result='PASS' if created and replaced and vault.read(origin) is None else 'FAIL',
         create=created, replace=replaced, delete=vault.read(origin) is None,
         boundaries='Actual Windows Credential Manager; unique disposable origin; no real admin key.')
+    # Historical AP-IV2-020 binding: the product qualified then was the single
+    # onefile dist/voice-stt-client.exe with FROZEN_SHA256. Builds since
+    # AP-FINAL-DELIVERY live in dist/<label>/ (docs/WINDOWS_DELIVERY.md); this
+    # preflight therefore reports FAIL for them by design and is not their gate.
     frozen = ROOT/'dist/voice-stt-client.exe'
     result['frozen'] = dict(sha256=digest(frozen), result='PASS' if digest(frozen) == FROZEN_SHA256 else 'FAIL')
     save(Path(evidence)/'native-preflight.json', result)

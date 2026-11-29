@@ -152,7 +152,8 @@ def check_pe(rec: Recorder, path: Path, kind: str, label) -> None:
     rec.check(f"pe.strings.{kind}", strings.get("ProductName") == artifact_names.PRODUCT_NAME
               and strings.get("CompanyName") == artifact_names.PUBLISHER
               and strings.get("ProductVersion") == label.text
-              and strings.get("FileVersion") == label.version, json.dumps(strings, ensure_ascii=False))
+              and strings.get("FileVersion") == label.version
+              and strings.get("LegalCopyright") == artifact_names.PUBLISHER, json.dumps(strings, ensure_ascii=False))
     rec.check(f"pe.original_filename.{kind}", strings.get("OriginalFilename") == path.name,
               strings.get("OriginalFilename"))
     sizes = icon_group_sizes(path)
