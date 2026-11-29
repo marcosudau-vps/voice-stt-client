@@ -257,6 +257,201 @@ class Core(unittest.IsolatedAsyncioTestCase):
             await self.ui.models_switch(TINY, TINY, True, expected=SHARED)
         self.assertEqual(self.http.puts(), [])
 
+    # -- R01-A: rights and context around every authenticated request -------------------
+    def on_put(self, action):
+        async def hook(method, path):
+            if method != "GET":
+                action()
+        self.http.before_model_request = hook
+
+    def methods(self):
+        return [call[0] for call in self.http.model_calls]
+
+    async def assert_reconcile_after_reverify(self):
+        await self.ui.verify(SECRET)
+        self.assertTrue(self.ui.view().models.reconcile_required)
+        with self.assertRaisesRegex(SettingsError, "models_reconcile_required"):
+            await self.ui.models_switch(TINY, TINY, True, expected=SHARED)
+        view = await self.ui.models_read()
+        self.assertFalse(view.models.reconcile_required)
+
+    async def test_mutation_401_403_ends_without_any_further_request(self):
+        for status, code in ((401, "admin_unauthorized"), (403, "admin_disabled")):
+            with self.subTest(status=status):
+                await self.verified()
+                self.http.model_calls.clear()
+                self.http.status_for[("PUT", "/api/models/active")] = status
+                with self.assertRaises(SettingsError) as caught:
+                    await self.ui.models_switch(TINY, TINY, True, expected=SHARED)
+                self.assertEqual((caught.exception.code, caught.exception.status), (code, status))
+                self.assertEqual(self.methods(), ["GET", "PUT"])
+                view = self.ui.view()
+                self.assertFalse(view.admin_verified)
+                self.assertIsNone(view.models)
+                with self.assertRaisesRegex(SettingsError, "admin_check_required"):
+                    await self.ui.models_read()
+                self.assertEqual(self.methods(), ["GET", "PUT"])
+                del self.http.status_for[("PUT", "/api/models/active")]
+                # Rejected before any change: certain, no reconcile.
+                await self.ui.verify(SECRET)
+                self.assertFalse(self.ui.view().models.reconcile_required)
+
+    async def test_readback_401_403_keeps_the_status_revokes_and_requires_reconcile(self):
+        for status in (401, 403):
+            with self.subTest(status=status):
+                await self.verified()
+                self.http.active = {"final": ("faster_whisper", "small"), "realtime": ("faster_whisper", "small"),
+                                    "shared": True}
+                self.http.model_calls.clear()
+                self.on_put(lambda: self.http.status_for.__setitem__(("GET", "/api/models"), status))
+                with self.assertRaises(SettingsError) as caught:
+                    await self.ui.models_switch(TINY, TINY, True, expected=SHARED)
+                self.assertEqual((caught.exception.code, caught.exception.status),
+                                 ("models_readback_required", status))
+                self.assertEqual(self.methods(), ["GET", "PUT", "GET"])
+                view = self.ui.view()
+                self.assertFalse(view.admin_verified)
+                self.assertIsNone(view.models)
+                self.http.before_model_request = None
+                del self.http.status_for[("GET", "/api/models")]
+                await self.assert_reconcile_after_reverify()
+
+    async def test_revoke_during_the_mutation_sends_nothing_further(self):
+        await self.verified()
+        self.http.model_calls.clear()
+        self.on_put(self.ui.revoke_admin)
+        with self.assertRaisesRegex(SettingsError, "models_readback_required"):
+            await self.ui.models_switch(TINY, TINY, True, expected=SHARED)
+        self.assertEqual(self.methods(), ["GET", "PUT"])
+        self.assertFalse(self.ui.view().admin_verified)
+        self.http.before_model_request = None
+        await self.assert_reconcile_after_reverify()
+        self.assertEqual(self.methods(), ["GET", "PUT", "GET"])  # only the explicit read
+
+    async def test_an_old_answer_never_touches_a_newer_lease_state(self):
+        await self.verified()
+        generation = self.ui.settings.session.generation
+
+        def reverified():
+            # A new epoch with a fresh verification exists before the answer.
+            self.ui.revoke_admin()
+            self.ui._key, self.ui._verified_generation = SECRET, generation
+
+        self.on_put(reverified)
+        self.http.status_for[("PUT", "/api/models/active")] = 401
+        with self.assertRaisesRegex(SettingsError, "admin_unauthorized"):
+            await self.ui.models_switch(TINY, TINY, True, expected=SHARED)
+        view = self.ui.view()
+        self.assertTrue(view.admin_verified)
+        self.assertIsNone(view.models.last_error)
+        del self.http.status_for[("PUT", "/api/models/active")]
+        await self.ui.models_read()
+        self.http.model_calls.clear()
+        with self.assertRaisesRegex(SettingsError, "models_readback_required"):
+            await self.ui.models_switch(TINY, TINY, True, expected=SHARED)   # 200, but for the old epoch
+        self.assertEqual(self.methods(), ["GET", "PUT"])
+        view = self.ui.view()
+        self.assertTrue(view.admin_verified)
+        self.assertIsNone(view.models.snapshot)   # the old answer is not applied
+        self.assertTrue(view.models.reconcile_required)
+
+    async def test_origin_or_transport_change_during_the_mutation_sends_nothing_further(self):
+        from voice_stt_client.core.command_tracker import TransportLost
+        await self.verified()
+        self.http.model_calls.clear()
+        self.on_put(lambda: setattr(self.ui.settings.http, "origin", "https://other.test"))
+        with self.assertRaisesRegex(SettingsError, "server_origin_changed"):
+            await self.ui.models_switch(TINY, TINY, True, expected=SHARED)
+        self.assertEqual(self.methods(), ["GET", "PUT"])
+        self.assertTrue(self.ui.settings.models.reconcile_required(self.ui.origin))
+        self.ui.settings.http.origin = self.ui.origin
+        self.assertFalse(self.ui.view().admin_verified)
+        self.http.before_model_request = None
+        await self.assert_reconcile_after_reverify()
+
+        self.http.active = {"final": ("faster_whisper", "small"), "realtime": ("faster_whisper", "small"),
+                            "shared": True}
+        await self.ui.models_read()
+        self.http.model_calls.clear()
+        session = self.ui.settings.session
+        self.on_put(lambda: setattr(session, "generation", session.generation + 1))
+        with self.assertRaises(TransportLost):
+            await self.ui.models_switch(TINY, TINY, True, expected=SHARED)
+        self.assertEqual(self.methods(), ["GET", "PUT"])
+        self.assertTrue(self.ui.settings.models.reconcile_required(self.ui.origin))
+
+    async def test_session_change_during_the_mutation_sends_nothing_further(self):
+        await self.verified()
+        self.http.model_calls.clear()
+        context = self.ui.context()
+        real = self.ui.context
+
+        def switch_session():
+            self.ui.context = lambda: type(context)(context.generation, "another-session", None, ())
+
+        self.on_put(switch_session)
+        try:
+            with self.assertRaisesRegex(SettingsError, "models_readback_required"):
+                await self.ui.models_switch(TINY, TINY, True, expected=SHARED, expected_context=context)
+        finally:
+            self.ui.context = real
+        self.assertEqual(self.methods(), ["GET", "PUT"])
+        self.assertTrue(self.ui.view().models.reconcile_required)
+
+    async def test_contradicting_readback_is_not_a_confirmation(self):
+        await self.verified()
+        real = self.http.models_body
+
+        def contradicting():
+            body = real()
+            body["active"]["final"].update(model="small", resolvedModel="small")
+            body["active"]["realtime"].update(model="small", resolvedModel="small")
+            for item in body["data"]:
+                item["lanes"] = ["final", "realtime"] if item["id"] == "tiny" else []
+            return body
+
+        self.on_put(lambda: setattr(self.http, "models_body", contradicting))
+        self.http.ignore_for.add(("PUT", "/api/models/active"))
+        with self.assertRaisesRegex(SettingsError, "models_not_confirmed"):
+            await self.ui.models_switch(TINY, TINY, True, expected=SHARED)
+        self.assertTrue(self.ui.view().models.reconcile_required)
+        self.assertEqual(len(self.http.puts()), 1)
+
+    def test_lanes_match_honours_the_resolved_identity_and_valid_aliases(self):
+        payload = {"transcription_engine": "faster_whisper", "model": "tiny",
+                   "realtime_transcription_engine": "faster_whisper", "realtime_model": "tiny",
+                   "use_main_model_for_realtime": True}
+
+        def snapshot(final, lanes):
+            body = ModelFakeHTTP().models_body()
+            body["active"]["final"] = {"engine": "faster_whisper", **final}
+            for item in body["data"]:
+                item["lanes"] = lanes if item["id"] == "tiny" else []
+            body["active"]["realtime"]["sharedWithFinal"] = True
+            return m.parse_models(body, "https://x.test")
+
+        cases = (
+            ({"model": "tiny"}, ["final"], True),
+            ({"model": "TINY"}, ["final"], True),
+            ({"model": "whisper-tiny-alias", "resolvedModel": "tiny"}, ["final"], True),
+            ({"model": "C:/models/tiny"}, ["final", "realtime"], True),      # alias/path, unique lane
+            ({"model": "small", "resolvedModel": "small"}, ["final", "realtime"], False),   # review case
+            ({"model": "small"}, ["final"], False),
+            ({"model": "tiny", "resolvedModel": "small"}, ["final"], False),
+            ({"model": "tiny", "resolvedEngine": "kroko_onnx", "resolvedModel": "tiny"}, ["final"], False),
+            ({"model": "whisper-tiny-alias", "resolvedModel": "other"}, ["final"], False),
+            ({"model": "C:/models/unknown"}, [], False),
+        )
+        for final, lanes, expected in cases:
+            with self.subTest(final=final, lanes=lanes):
+                self.assertIs(m.lanes_match(snapshot(final, lanes), payload), expected)
+
+        body = ModelFakeHTTP().models_body()
+        body["active"]["final"] = {"engine": "faster_whisper", "model": "alias"}
+        for item in body["data"]:
+            item["lanes"] = ["final"] if item["id"] in ("tiny", "small") else []
+        self.assertFalse(m.lanes_match(m.parse_models(body, "https://x.test"), payload))   # ambiguous lane
+
     async def test_concurrent_switches_are_serialized_and_the_second_conflicts(self):
         await self.verified()
         from voice_stt_client.core.settings_ui_service import SettingsUISession

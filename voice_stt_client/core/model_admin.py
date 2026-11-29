@@ -18,9 +18,15 @@ Model selection and lifecycle are separate operations; neither extends the
 language and every other admin facet are never sent. Each mutation is one
 request: a fresh read precedes it (stale draft -> conflict), a readback
 follows it and only a matching readback is a success. An unclear outcome
-(timeout, 5xx, unconfirmed readback, failed readback) blocks further model
-mutations for that origin until an explicit successful read reconciles it.
-No automatic retry, no reconnect, no stop of the own session.
+(timeout, 5xx, unconfirmed readback, failed readback, rights or context lost
+after sending) blocks further model mutations for that origin until an
+explicit successful read reconciles it. No automatic retry, no reconnect, no
+stop of the own session.
+
+The lease (``authorize``) is checked right before every authenticated request
+and again after every answer, before the answer is used. 401/403 end the
+operation at once with that status; the rejected key is not used for any
+further request, not even a readback.
 """
 from __future__ import annotations
 
@@ -336,17 +342,33 @@ def validate_lifecycle(snapshot: ModelsSnapshot, changes: Mapping) -> dict:
 
 
 def lanes_match(snapshot: ModelsSnapshot, payload: Mapping) -> bool:
+    """Readback confirms the requested lanes; any contradiction is unconfirmed.
+
+    Server contract (``active_models``/``model_catalog``): ``engine``/``model``
+    are the settings names, ``resolvedEngine``/``resolvedModel`` appear only
+    when the resolved registry identity differs, and ``lanes`` follow the alias
+    resolution. A resolved identity is authoritative; a settings name that is
+    no catalog id (an alias or path) is confirmed only by an unambiguous lane.
+    """
     final = (normalize_engine(payload["transcription_engine"]), str(payload["model"]).lower())
     realtime = (normalize_engine(payload["realtime_transcription_engine"]), str(payload["realtime_model"]).lower())
     entry_final = snapshot.entry(f"{final[0]}/{payload['model']}")
     entry_rt = snapshot.entry(f"{realtime[0]}/{payload['realtime_model']}")
+    catalog_keys = {(normalize_engine(item.engine), item.id.lower()) for item in snapshot.catalog}
 
     def lane_ok(lane, wanted, entry, role):
+        if normalize_engine(lane.engine) != wanted[0]:
+            return False
+        if lane.key != wanted and lane.key in catalog_keys:
+            return False        # names another catalog model
+        if lane.resolved_engine is not None or lane.resolved_model is not None:
+            resolved = (normalize_engine(lane.resolved_engine or lane.engine),
+                        str(lane.resolved_model or lane.model).lower())
+            return resolved == wanted
         if lane.key == wanted:
             return True
-        # The server may report the settings name of a catalog entry; the
-        # catalog lane membership is then the confirmation.
-        return entry is not None and role in entry.lanes and normalize_engine(lane.engine) == wanted[0]
+        claims = [item for item in snapshot.catalog if role in item.lanes]
+        return entry is not None and claims == [entry]
 
     shared_ok = bool(snapshot.realtime.shared) == bool(payload["use_main_model_for_realtime"])
     return (lane_ok(snapshot.final, final, entry_final, "final") and shared_ok
@@ -376,10 +398,17 @@ class ModelAdminService:
             kwargs["timeout"] = MUTATION_TIMEOUT
         return await self.settings.http.request(method, path, **kwargs)
 
-    async def _read_locked(self, admin_key, origin, generation) -> ModelsSnapshot:
-        response = await self._request("GET", READ_ROUTE, admin_key=admin_key)
+    def _check(self, origin, generation, authorize):
+        """Same transport, origin and lease as when the operation started."""
         self.settings._guard(generation)
         self.settings._require_origin(origin)
+        if authorize is not None:
+            authorize()
+
+    async def _read_locked(self, admin_key, origin, generation, authorize=None) -> ModelsSnapshot:
+        self._check(origin, generation, authorize)
+        response = await self._request("GET", READ_ROUTE, admin_key=admin_key)
+        self._check(origin, generation, authorize)
         if response.status != 200:
             raise SettingsError(_ADMIN_STATUS.get(response.status, "models_read_failed"), status=response.status)
         snapshot = parse_models(response.body, origin)
@@ -390,9 +419,7 @@ class ModelAdminService:
         async with self.settings._server_lock:
             self.settings._require_origin(origin)
             generation = self.settings.session.generation
-            if authorize is not None:
-                authorize()
-            return await self._read_locked(admin_key, origin, generation)
+            return await self._read_locked(admin_key, origin, generation, authorize)
 
     async def _mutate(self, *, admin_key, origin, authorize, prepare, method, path, confirm, unclear):
         """read -> prepare(snapshot) -> authorize -> one request -> readback."""
@@ -401,48 +428,59 @@ class ModelAdminService:
             if origin in self._reconcile:
                 raise SettingsError("models_reconcile_required")
             generation = self.settings.session.generation
-            before = await self._read_locked(admin_key, origin, generation)
+            before = await self._read_locked(admin_key, origin, generation, authorize)
             body = prepare(before)
-            if authorize is not None:
-                authorize()
+            self._check(origin, generation, authorize)
             try:
                 response = await self._request(method, path, admin_key=admin_key, body=body, mutation=True)
-                self.settings._guard(generation)
-                self.settings._require_origin(origin)
             except SettingsError as error:
+                # Sent, answer lost: unclear. No follow-up request; only an
+                # explicit, verified read reconciles. A successful readback
+                # could not prove a finished worker swap, load or unload anyway.
+                self._reconcile.add(origin)
                 code = "models_outcome_unknown" if error.code in ("http_outcome_unknown", "http_worker_busy") else error.code
-                await self._reconcile_after(admin_key, origin, generation, certain=False)
                 raise SettingsError(code, status=error.status) from None
+            except BaseException:
+                self._reconcile.add(origin)
+                raise
+            if response.status in _ADMIN_STATUS:
+                # The admin guard rejected the key before any change.
+                raise SettingsError(_ADMIN_STATUS[response.status], status=response.status)
+            code, certain = (None, False) if response.status == 200 else unclear(response.status)
+            try:
+                self._check(origin, generation, authorize)
+            except SettingsError as error:
+                # Rights or context lost while the request was in flight: the
+                # answer is not applied and nothing further is sent.
+                if certain:
+                    raise
+                self._reconcile.add(origin)
+                if error.code == "server_origin_changed":
+                    raise
+                raise SettingsError("models_readback_required") from None
+            except BaseException:
+                if not certain:
+                    self._reconcile.add(origin)
+                raise
             if response.status != 200:
-                code, certain = unclear(response.status)
-                await self._reconcile_after(admin_key, origin, generation, certain=certain)
+                if not certain:
+                    self._reconcile.add(origin)
                 raise SettingsError(code, status=response.status)
             try:
-                after = await self._read_locked(admin_key, origin, generation)
-            except SettingsError:
+                after = await self._read_locked(admin_key, origin, generation, authorize)
+            except SettingsError as error:
+                # Sent, not read back. The status is kept: 401/403 revoke the lease.
                 self._reconcile.add(origin)
-                raise SettingsError("models_readback_required") from None
+                if error.code == "server_origin_changed":
+                    raise
+                raise SettingsError("models_readback_required", status=error.status) from None
+            except BaseException:
+                self._reconcile.add(origin)
+                raise
             if not confirm(after, body, response.body):
                 self._reconcile.add(origin)
                 raise SettingsError("models_not_confirmed")
             return after, response.body
-
-    async def _reconcile_after(self, admin_key, origin, generation, *, certain):
-        if certain:
-            # Rejected before any change: a readback refreshes the view only.
-            try:
-                await self._read_locked(admin_key, origin, generation)
-            except SettingsError:
-                pass
-            return
-        self._reconcile.add(origin)
-        try:
-            await self._read_locked(admin_key, origin, generation)
-        except SettingsError:
-            pass
-        # A successful readback cannot prove that a server-side worker swap,
-        # load or unload has finished; the operator rereads explicitly.
-        self._reconcile.add(origin)
 
     async def switch(self, selection: Selection, *, expected: Selection, admin_key, origin, authorize=None):
         def prepare(snapshot):

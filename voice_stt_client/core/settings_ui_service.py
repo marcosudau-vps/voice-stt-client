@@ -242,23 +242,30 @@ class SettingsUISession:
     async def _models_call(self, operation, *, expected_context=None, mutation=True, **kwargs):
         """Shared admin binding: verified key, same origin/generation/session.
 
-        The context is checked right before the request (``authorize``) and
-        again after the answer. 401/403 or an origin change revoke the lease's
-        admin verification; nothing is retried here.
+        The context (lease epoch, the very key, verification, origin,
+        generation, session) is checked right before every request
+        (``authorize``, also for readbacks) and again after every answer.
+        401/403 revoke this lease's admin verification and drop the snapshot
+        unless a newer lease state exists meanwhile; an old answer is never
+        applied to a new context. Nothing is retried here.
         """
         self._guard()
         generation = self.settings.session.generation
         epoch = self._admin_epoch
-        if not self._key or self._verified_generation != generation:
+        key = self._key
+        if not key or self._verified_generation != generation:
             raise SettingsError("admin_check_required")
         service = getattr(self.settings, "models", None)
         if service is None:
             raise SettingsError("unsupported_key")
         session_id = expected_context.session_id if expected_context is not None else None
 
+        def current():
+            return epoch == self._admin_epoch and self._key == key
+
         def authorize():
             self._guard(generation)
-            if epoch != self._admin_epoch or not self._key or self._verified_generation != generation:
+            if not current() or self._verified_generation != generation:
                 raise SettingsError("admin_check_required")
             if expected_context is not None and self.context().session_id != session_id:
                 raise SettingsError("apply_context_changed")
@@ -266,31 +273,30 @@ class SettingsUISession:
         if expected_context is not None:
             self._guard(expected_context.generation)
         authorize()
-        key = self._key
         try:
             result = await getattr(service, operation)(admin_key=key, origin=self.origin, authorize=authorize,
                                                        **kwargs)
         except SettingsError as error:
-            if error.status in (401, 403) or error.code in ("admin_unauthorized", "admin_disabled"):
-                self._verified_generation = None
-                self._models = None
-            if error.code == "server_origin_changed":
-                self._key = None
-                self._verified_generation = None
-                self._models = None
-            if epoch == self._admin_epoch:
-                self._models_error = error.code
-                self._models_result = None
+            with self._lease_lock:
+                if error.code == "server_origin_changed":
+                    self._key = None
+                    self._verified_generation = None
+                    self._models = None
+                if current():
+                    if error.status in (401, 403) or error.code in ("admin_unauthorized", "admin_disabled"):
+                        self._verified_generation = None
+                        self._models = None
+                    self._models_error = error.code
+                    self._models_result = None
             raise
-        self._guard(generation)
-        if epoch != self._admin_epoch:
-            raise SettingsError("connection_changed")
-        snapshot = result[0] if isinstance(result, tuple) else result
-        self._models = snapshot
-        self._models_error = None
-        self._models_result = operation if mutation else None
-        if isinstance(result, tuple) and operation == "switch" and isinstance(result[1], Mapping):
-            self._models_result = "switch_reloaded" if result[1].get("reloaded") is True else "switch_saved"
+        with self._lease_lock:
+            authorize()
+            snapshot = result[0] if isinstance(result, tuple) else result
+            self._models = snapshot
+            self._models_error = None
+            self._models_result = operation if mutation else None
+            if isinstance(result, tuple) and operation == "switch" and isinstance(result[1], Mapping):
+                self._models_result = "switch_reloaded" if result[1].get("reloaded") is True else "switch_saved"
         return self.view()
 
     async def models_read(self):
