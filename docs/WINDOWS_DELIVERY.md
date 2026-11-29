@@ -138,9 +138,10 @@ Autostart-Mechanismus.
      Autostart und Benutzerdaten bleiben). Fremde Dateien aus dem alten
      Programmordner werden zurückverschoben; was nicht zurück kann, bleibt in
      `<Ordner>.backup` und wird gemeldet, nie gelöscht. Alte EXEs bleiben nicht zurück.
-- Ein liegengebliebenes `<Ordner>.backup` eines unterbrochenen Laufs wird nie
-  angetastet: Das Setup bricht mit Hinweis ab (Exitcode 7). Reste von
-  `<Ordner>.update` werden nur anhand der eigenen Dateiliste entfernt.
+- Ein liegengebliebenes `<Ordner>.backup` oder ein nicht leeres
+  `<Ordner>.update` wird nie angetastet, auch nicht Dateien mit den Namen des
+  neuen Builds: Das Setup bricht mit Hinweis ab (Exitcode 7). Ein leeres,
+  beschreibbares `<Ordner>.update` wird wie ein neu angelegtes verwendet.
 - Gleiche Version erneut: Rückfrage „reparieren“. Niedrigere VERSION als
   installiert: **abgelehnt** (Exitcode 3) – zuerst deinstallieren (Daten bleiben).
 - Fehlt das Deinstallationsprogramm der installierten Version, bricht das Setup

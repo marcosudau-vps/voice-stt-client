@@ -330,15 +330,9 @@ Function StageUpdate
     !insertmacro FAIL 7 "„$Staging“ ist eine Datei; das Update kann seine Dateien nicht bereitstellen.$\r$\n$\r$\nEs wurde nichts geändert."
   ${EndIf}
   ${If} $R1 == 1
-    ; Leftovers of an interrupted run of this build are removed by its list only.
-    StrCpy $INSTDIR $Staging
-    Call CleanNewFiles
-    RMDir "$INSTDIR"
-    StrCpy $INSTDIR $Target
-    ${DirState} "$Staging" $R1
-    ${If} $R1 == 1
-      !insertmacro FAIL 7 "Der Ordner „$Staging“ enthält fremde Dateien; das Setup löscht sie nicht.$\r$\n$\r$\nBitte prüfen und entfernen Sie den Ordner und starten Sie das Setup erneut.$\r$\n$\r$\nEs wurde nichts geändert."
-    ${EndIf}
+    ; A non-empty staging folder was not created by this run: like the backup
+    ; folder it is never touched, not even files with this build's names.
+    !insertmacro FAIL 7 "Ein früheres, nicht abgeschlossenes Update oder ein anderes Programm hat „$Staging“ hinterlassen.$\r$\n$\r$\nDas Setup löscht darin nichts. Bitte prüfen und entfernen Sie den Ordner und starten Sie das Setup erneut.$\r$\n$\r$\nEs wurde nichts geändert."
   ${EndIf}
   CreateDirectory "$Staging"
   ${DirState} "$Staging" $R1

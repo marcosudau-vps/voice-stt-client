@@ -233,6 +233,21 @@ class ErrorPathContractTests(unittest.TestCase):
         for forbidden in ("DeleteRegKey", "WriteRegStr", "CreateShortCut", "RMDir /r"):
             self.assertNotIn(forbidden, stage)
 
+    def test_existing_staging_folder_is_refused_untouched(self):
+        # NACHABNAHME_R01: a non-empty <dir>.update has no proof of ownership, so
+        # even files with this build's names in it must stay (exit 7, like .backup).
+        stage = block(NSI, "Function StageUpdate")
+        check = stage[stage.index('${DirState} "$Staging" $R1'):stage.index('CreateDirectory "$Staging"')]
+        self.assertIn("${If} $R1 == 1\n", check)
+        self.assertIn("!insertmacro FAIL 7", check[check.index("${If} $R1 == 1\n"):])
+        for forbidden in ("CleanNewFiles", "Delete", "RMDir", "Rename", "StrCpy $INSTDIR", "StrCpy $Phase"):
+            self.assertNotIn(forbidden, check)
+        self.assertLess(stage.index('${If} ${FileExists} "$Backup"'), stage.index('${DirState} "$Staging" $R1'))
+        self.assertNotIn("Call CleanNewFiles", stage)
+        # Before the first change $Phase is 0, so the rollback of exit 7 touches nothing.
+        self.assertLess(stage.index("!insertmacro FAIL 7", stage.index('${DirState} "$Staging" $R1')),
+                        stage.index("StrCpy $Phase 2"))
+
     def test_registration_and_shortcuts_only_after_a_complete_build(self):
         program = block(NSI, 'Section "Programmdateien"')
         # The components page keeps showing the required space of the build.

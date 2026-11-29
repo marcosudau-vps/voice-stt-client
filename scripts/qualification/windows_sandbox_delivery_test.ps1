@@ -438,6 +438,32 @@ if (Test-Path $staging) { & icacls.exe $staging /remove:d "$($env:USERNAME)" | O
 $d = Probe $exe1 'r4-old-version-probe'
 Check 'R4.old_version_runs' ($d.exit -eq 0 -and $d.data.variant -eq 'installed') "exit=$($d.exit)"
 
+# --- R9 update with a non-empty <dir>.update left behind (NACHABNAHME_R01): refused, nothing in it
+#     is touched - neither files with the new build's names nor a foreign file ----------------------
+function Staging-State { @(Get-ChildItem -LiteralPath $staging -Recurse -Force -File -ErrorAction SilentlyContinue |
+    Sort-Object FullName | ForEach-Object { "$($_.FullName.Substring($staging.Length))=$($_.Length)=$(Hash $_.FullName)" }) -join '|' }
+function Reg-Snapshot { $rv = Reg-Values; if ($rv) { @($rv.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } |
+    Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join '|' } else { '' } }
+$prefill = [ordered]@{
+    '_internal\base_library.zip' = 'fremder Inhalt unter dem Namen einer Datei des neuen Builds'
+    $v2.app                      = 'fremder Inhalt unter dem Namen der neuen EXE'
+    $v2.uninstall                = 'fremder Inhalt unter dem Namen des neuen Deinstallationsprogramms'
+    'fremde-notiz.txt'           = 'fremde Datei, die kein Build kennt'
+}
+foreach ($rel in $prefill.Keys) {
+    $path = Join-Path $staging $rel
+    New-Item -ItemType Directory -Force -Path (Split-Path $path) | Out-Null
+    [IO.File]::WriteAllText($path, $prefill[$rel], (New-Object System.Text.UTF8Encoding $false))
+}
+$stagingBefore = Staging-State; $regBefore = Reg-Snapshot
+$code = Run-Silent $setup2 @('/S')
+Check 'R9.prefilled_staging_refused' ($code -eq 7) "exit=$code"
+Check 'R9.staging_bytes_unchanged' ((Staging-State) -eq $stagingBefore -and @(Get-ChildItem -LiteralPath $staging -Recurse -Force -File).Count -eq $prefill.Count) (Staging-State)
+Check 'R9.old_installation_kept' ((Old-Intact) -and (Reg-Snapshot) -eq $regBefore -and -not (Test-Path $backup)) "version=$((Reg-Values).DisplayVersion)"
+Fact 'r9PrefilledStaging' (Staging-State)
+# Test cleanup of the files this script wrote, so that R5 starts from the R3 baseline.
+Remove-Item -LiteralPath $staging -Recurse -Force
+
 # --- R5 update while an installed file is open: refused, nothing changed -------------------------
 $lockedFile = Get-ChildItem -LiteralPath (Join-Path $InstDir '_internal') -Recurse -File | Sort-Object FullName | Select-Object -First 1
 $handle = [IO.File]::Open($lockedFile.FullName, 'Open', 'Read', 'Read')
