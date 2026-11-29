@@ -40,6 +40,10 @@ class VersionTests(unittest.TestCase):
         rendered = render_windows_version_info("2.3.4")
         self.assertIn("filevers=(2, 3, 4, 0)", rendered)
         self.assertIn("ProductVersion', '2.3.4'", rendered)
+        # Complete, German-language metadata (Explorer "Details": Copyright, Sprache).
+        self.assertIn("StringStruct('LegalCopyright', 'marcosudau-vps')", rendered)
+        self.assertIn("StringTable('040704B0'", rendered)
+        self.assertIn("VarStruct('Translation', [1031, 1200])", rendered)
 
 
 if __name__ == "__main__":

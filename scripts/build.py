@@ -92,6 +92,7 @@ def render_windows_version_info(version: str, *, kind: str = "app", label=None) 
         ("ProductName", artifact_names.PRODUCT_NAME),
         ("ProductVersion", label.text),
         ("Comments", label.provenance()),
+        ("LegalCopyright", artifact_names.PUBLISHER),
     ]
     rendered = ",\n".join(f"        StringStruct('{key}', '{_pe_text(value)}')" for key, value in strings)
     return f"""# UTF-8
@@ -108,11 +109,11 @@ VSVersionInfo(
   ),
   kids=[
     StringFileInfo([
-      StringTable('040904B0', [
+      StringTable('040704B0', [
 {rendered}
       ])
     ]),
-    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+    VarFileInfo([VarStruct('Translation', [1031, 1200])])
   ]
 )
 """
