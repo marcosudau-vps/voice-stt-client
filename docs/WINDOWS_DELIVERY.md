@@ -95,7 +95,14 @@ Autostart-Mechanismus.
 - Bau: `python scripts/build.py [--release] --installer --makensis <Pfad>`.
 - **Pro Benutzer, ohne Administratorrechte** (`RequestExecutionLevel user`),
   Standardordner `%LOCALAPPDATA%\Programs\Voice STT Client`, frei wählbar
-  (muss leer und beschreibbar sein). Begründung: Der Client ist eine
+  (muss fehlen oder leer, beschreibbar und kurz genug sein). Dieselbe Prüfung
+  läuft auf der Verzeichnisseite und vor jeder Änderung auch bei `/S` und
+  `/D=…`; ein ungeeignetes Ziel (nicht leer, Datei, nicht beschreibbar,
+  ungültig, zu lang) bricht ohne Änderung ab (Exitcode 7). NSIS selbst ersetzt
+  ein unbrauchbares `/D=` (Datei, fehlendes Laufwerk, relativer Pfad,
+  Laufwerkswurzel) stillschweigend durch den Standardordner; eine stille
+  Erstinstallation erkennt das und bricht ebenfalls mit Exitcode 7 ab, statt
+  woanders zu installieren. Begründung: Der Client ist eine
   Benutzeranwendung (Tray, globale Hotkeys, Daten im Benutzerprofil); eine
   systemweite Installation würde Adminrechte erfordern, ohne Nutzen zu bringen.
 - Startmenü `Voice STT Client.lnk`, optional Desktop-Verknüpfung (Wahl wird
@@ -106,14 +113,34 @@ Autostart-Mechanismus.
   QuietUninstallString, EstimatedSize, VersionMajor/Minor/Patch, NoModify,
   NoRepair sowie BuildLabel/MainExe/UninstallerExe/DesktopShortcut.
 - Installiert werden exakt die Dateien des onedir-Builds (generierte Liste).
+  Apps-Eintrag und Verknüpfungen entstehen erst, wenn alle Dateien und das
+  Deinstallationsprogramm geschrieben sind. Ein Schreib- oder Extraktionsfehler
+  entfernt die bereits geschriebenen eigenen Dateien wieder und registriert
+  nichts (Exitcode 8).
 
 ## 5. Update, Downgrade, laufende Anwendung
 
-- Update = neues Setup starten. Es bleibt im bisherigen Ordner, ruft das
-  Deinstallationsprogramm der installierten Version mit `/S /UPDATE` auf
-  (entfernt exakt deren Dateien und Verknüpfungen; Registrierung, Autostart und
-  Benutzerdaten bleiben), installiert dann die neuen Dateien und aktualisiert
-  Verknüpfungen, Apps-Eintrag und ggf. Autostart. Alte EXEs bleiben nicht zurück.
+- Update = neues Setup starten. Es bleibt im bisherigen Ordner und ändert die
+  installierte Version erst, wenn die neue vollständig bereitsteht:
+  1. Die neue Version wird vollständig in `<Ordner>.update` geschrieben; die
+     installierte bleibt unberührt.
+  2. Zwei Umbenennungen tauschen die Versionen: `<Ordner>` wird zu
+     `<Ordner>.backup`, `<Ordner>.update` wird zu `<Ordner>`. Ist eine Datei der
+     installierten Version geöffnet, scheitert schon der erste Schritt; es
+     bleibt alles unverändert (Exitcode 4).
+  3. Apps-Eintrag, Autostart-Nachführung und Verknüpfungen werden geschrieben
+     und geprüft. Scheitert davor etwas, stellt das Setup die vorherige
+     Installation samt Registrierung und Verknüpfungen wieder her (Exitcode 8;
+     Exitcode 6 und Hinweis mit Ordnerangabe, falls das automatisch nicht
+     gelang – das Setup löscht dann nichts).
+  4. Erst danach entfernt das Deinstallationsprogramm der vorherigen Version mit
+     `/S /UPDATE` exakt deren Dateien aus `<Ordner>.backup` (Registrierung,
+     Autostart und Benutzerdaten bleiben). Fremde Dateien aus dem alten
+     Programmordner werden zurückverschoben; was nicht zurück kann, bleibt in
+     `<Ordner>.backup` und wird gemeldet, nie gelöscht. Alte EXEs bleiben nicht zurück.
+- Ein liegengebliebenes `<Ordner>.backup` eines unterbrochenen Laufs wird nie
+  angetastet: Das Setup bricht mit Hinweis ab (Exitcode 7). Reste von
+  `<Ordner>.update` werden nur anhand der eigenen Dateiliste entfernt.
 - Gleiche Version erneut: Rückfrage „reparieren“. Niedrigere VERSION als
   installiert: **abgelehnt** (Exitcode 3) – zuerst deinstallieren (Daten bleiben).
 - Fehlt das Deinstallationsprogramm der installierten Version, bricht das Setup
@@ -123,6 +150,21 @@ Autostart-Mechanismus.
   nichts (Exitcode 4, auch im Silent-Modus).
 
 ## 6. Deinstallation
+
+Jede Löschung wird geprüft. Bleibt eine Programmdatei zurück (z. B. weil sie
+geöffnet ist), meldet das Deinstallationsprogramm das deutlich und beendet sich
+mit Exitcode 9. Apps-Eintrag, Verknüpfungen und Deinstallationsprogramm bleiben
+dann erhalten: Eine erneute Deinstallation oder ein erneutes Setup (Reparatur)
+ist möglich. Exitcodes liefert nur ein Aufruf mit `_?=<Ordner>`; der normale
+Aufruf startet eine Kopie und kehrt sofort zurück (NSIS-Verhalten).
+
+Exitcodes von Setup und Deinstallation: 0 Erfolg, 3 Downgrade abgelehnt,
+4 Anwendung bzw. Programmdatei in Benutzung (nichts geändert), 5
+Deinstallationsprogramm der installierten Version fehlt, 6 vorherige
+Installation nicht automatisch wiederherstellbar (Hinweis mit Ordnern, nichts
+gelöscht), 7 ungeeignetes Ziel oder Reste eines unterbrochenen Updates (nichts
+geändert), 8 Schreib-, Extraktions- oder Registrierungsfehler (vorheriger Stand
+wiederhergestellt), 9 Deinstallation unvollständig (Registrierung erhalten).
 
 Entfernt die gelisteten Programmdateien, leere Programmordner,
 Startmenü-/Desktop-/Autostart-Verknüpfung, den eigenen Run-Wert (nur wenn er in

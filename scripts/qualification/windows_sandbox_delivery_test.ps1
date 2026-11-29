@@ -16,6 +16,7 @@ using System;
 using System.Runtime.InteropServices;
 public static class SandboxWin {
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
 }
 "@
 $manifest = Get-Content -Raw -Encoding UTF8 (Join-Path $In 'manifest.json') | ConvertFrom-Json
@@ -67,6 +68,36 @@ function Keys($proc, [string]$keys, [string]$shot) {
     [void]$shell.AppActivate($proc.Id)
     $shell.SendKeys($keys)
     Start-Sleep -Milliseconds 1500
+}
+# Presses a wizard button once the expected page is shown: a blind {ENTER} lands on
+# whichever button holds the focus, which is timing dependent. NSIS controls appear
+# in UI Automation as panes, so the button is found by its text and clicked by
+# BM_CLICK on its window handle.
+function Press($proc, [string]$button, [string]$shot, [string]$marker, [int]$seconds = 60) {
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $deadline) {
+        $proc.Refresh()
+        if ($proc.HasExited) { return $false }
+        if ($proc.MainWindowHandle -ne 0) {
+            try {
+                $win = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+                $all = @($win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition))
+                $onPage = (-not $marker) -or @($all | Where-Object { $_.Current.Name -like "*$marker*" }).Count -gt 0
+                $target = $all | Where-Object { $_.Current.Name.Replace('&', '').Trim() -eq $button -and $_.Current.IsEnabled -and $_.Current.NativeWindowHandle -ne 0 } | Select-Object -First 1
+                if ($onPage -and $target) {
+                    $script:PageText = (@($all | ForEach-Object { $_.Current.Name }) -join ' | ')
+                    [void]$shell.AppActivate($proc.Id)
+                    Start-Sleep -Milliseconds 900
+                    if ($shot) { Shot $shot }
+                    [void][SandboxWin]::PostMessage([IntPtr]$target.Current.NativeWindowHandle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+                    Start-Sleep -Milliseconds 1500
+                    return $true
+                }
+            } catch { }
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    return $false
 }
 function Run-Silent([string]$exe, [string[]]$arguments) {
     $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -Wait -WorkingDirectory $Foreign
@@ -130,15 +161,19 @@ Check 'S1.no_autostart_before' (-not ((Get-ItemProperty $RunKey -ErrorAction Sil
 
 # --- S2 interactive first installation with screenshots ----------------------------------------
 $p = Start-Process -FilePath $setup1 -PassThru -WorkingDirectory $Foreign
+$pages = [ordered]@{}
 if (Wait-Window $p 40) {
-    Keys $p '{ENTER}' 'install-01-willkommen'
-    Keys $p '{ENTER}' 'install-02-zielordner'
-    Keys $p '{ENTER}' 'install-03-komponenten'
+    $pages.willkommen = Press $p 'Weiter >' 'install-01-willkommen' 'Willkommen beim Setup'
+    $pages.zielordner = Press $p 'Weiter >' 'install-02-zielordner' 'Zielverzeichnis'
+    $pages.komponenten = Press $p 'Installieren' 'install-03-komponenten' 'Komponenten'
+    $componentsText = $script:PageText
     $deadline = (Get-Date).AddSeconds(180)
     while (-not (Test-Path $UninstKey) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
-    Start-Sleep -Seconds 3
-    Keys $p '{ENTER}' 'install-04-fertig'
+    $pages.fertig = Press $p 'Fertigstellen' 'install-04-fertig' '' 120
 }
+Fact 'interactiveInstallPages' $pages
+# The components page shows the space the build needs (182.4 MB for 800bfe7), never 0.0 KB.
+Check 'S2.required_space_shown' ($componentsText -match 'Benötigter Speicher: [1-9][0-9]*[.,][0-9] MB') (($componentsText -split ' \| ') -match 'Speicher')
 $p.WaitForExit(60000) | Out-Null
 Check 'S2.interactive_exit' ($p.HasExited -and $p.ExitCode -eq 0) "exit=$($p.ExitCode)"
 $r = Reg-Values
@@ -219,6 +254,10 @@ Start-Sleep -Seconds 2
 
 # --- S6/S7 existing own autostart, update to the fixture version ----------------------------------
 New-ItemProperty -Path $RunKey -Name 'Voice STT Client' -Value "`"$exe1`"" -PropertyType String -Force | Out-Null
+# A file the user put into the program folder survives the staged update (R01-B).
+$note = Join-Path $InstDir 'eigene-notiz.txt'
+Set-Content -Encoding UTF8 $note 'Notiz des Nutzers im Programmordner'
+$noteHash = Hash $note
 $code = Run-Silent $setup2 @('/S')
 $r = Reg-Values
 $exe2 = Join-Path $InstDir $v2.app
@@ -233,6 +272,9 @@ Check 'S7.user_data_kept' ((Hash (Join-Path $DataDir 'config.yaml')) -eq $config
 $d = Probe $exe2 'updated-data-layout'
 Check 'S7.data_visible_after_update' ($d.exit -eq 0 -and $d.data.historyProbeEntries -eq 1 -and $d.data.overlayOpacity -eq 0.37) "entries=$($d.data.historyProbeEntries)"
 Check 'S7.no_leftover_files' (@(File-List $InstDir | Where-Object { $_ -like "*$($v1.label)*" }).Count -eq 0) 'keine Dateien der alten Version'
+Check 'S7.foreign_file_kept' ((Hash $note) -eq $noteHash) 'eigene-notiz.txt unverändert im Programmordner'
+Check 'S7.no_staging_or_backup' (-not (Test-Path "$InstDir.update") -and -not (Test-Path "$InstDir.backup")) 'kein .update/.backup'
+Remove-Item -LiteralPath $note   # harness: S10 checks the complete removal of the program folder
 
 # --- S8 downgrade refused ---------------------------------------------------------------------------
 $code = Run-Silent $setup1 @('/S')
@@ -316,6 +358,14 @@ Check 'S12.no_qt_registry' (-not (Test-Path 'HKCU:\Software\MarcoSudau\RealtimeS
 Check 'S12.no_appdata_cursor' (-not (Test-Path (Join-Path $env:LOCALAPPDATA 'RealtimeSTT Client'))) 'kein %LOCALAPPDATA%-Ordner'
 $g = Gui-Probe $portable 'portable-gui-probe'
 Check 'S12.portable_gui_probe' ($g.exit -eq 0 -and $g.data.result -eq 'PASS' -and $g.data.distribution.variant -eq 'portable') "exit=$($g.exit)"
+# R01-C: a foreign file named like the former fixed write probe stays untouched.
+$foreignProbe = Join-Path $portableDir 'Data\.write-probe'
+Set-Content -Encoding UTF8 $foreignProbe 'fremde Datei mit dem Namen der alten Schreibprobe'
+$probeHash = Hash $foreignProbe
+$dataBefore = (File-List (Join-Path $portableDir 'Data')) -join '|'
+$d = Probe $portable 'portable-foreign-probe-file'
+$dataAfter = (File-List (Join-Path $portableDir 'Data') | Where-Object { $_ -notlike '\logs\*' }) -join '|'
+Check 'S12.foreign_probe_file_kept' ($d.exit -eq 0 -and (Hash $foreignProbe) -eq $probeHash -and $dataAfter -eq (($dataBefore -split '\|' | Where-Object { $_ -notlike '\logs\*' }) -join '|')) "exit=$($d.exit)"
 
 # --- S13 portable in a write-protected folder: clear message, exit 8, no fallback -----------------
 $locked = 'C:\Schreibgeschuetzt'
@@ -331,6 +381,93 @@ $lp.WaitForExit(30000) | Out-Null
 Check 'S13.readonly_exit' ($lp.HasExited -and $lp.ExitCode -eq 8 -and -not (Test-Path (Join-Path $locked 'Data'))) "exit=$($lp.ExitCode)"
 Check 'S13.no_fallback' (-not (Test-Path (Join-Path $env:LOCALAPPDATA 'RealtimeSTT Client')) -and -not (Test-Path (Join-Path $DataDir 'config.yaml'))) 'kein Ausweichen'
 & icacls.exe $locked /remove:d "$($env:USERNAME)" | Out-Null
+
+# The R01-B error paths run last: they install, seed user data and use the
+# installed client, which S12/S13 must not find.
+# --- R1 silent installation into unsuitable targets: refused before any change (R01-B) -----------
+$fremd = 'C:\Fremdes Ziel'
+New-Item -ItemType Directory -Force -Path $fremd | Out-Null
+Set-Content -Encoding UTF8 (Join-Path $fremd 'eigene-notiz.txt') 'fremde Datei im Zielordner'
+$fremdList = (File-List $fremd) -join '|'
+$fremdHash = Hash (Join-Path $fremd 'eigene-notiz.txt')
+function Fremd-Unchanged { ((File-List $fremd) -join '|') -eq $fremdList -and (Hash (Join-Path $fremd 'eigene-notiz.txt')) -eq $fremdHash }
+function Nothing-Registered { -not (Test-Path $UninstKey) -and -not (Test-Path $StartLnk) -and -not (Test-Path $DesktopLnk) }
+$code = Run-Silent $setup1 @('/S', "/D=$fremd")
+Check 'R1.silent_nonempty_refused' ($code -eq 7 -and (Fremd-Unchanged) -and (Nothing-Registered)) "exit=$code"
+$code = Run-Silent $setup1 @('/S', "/D=$(Join-Path $fremd 'eigene-notiz.txt')")
+Check 'R1.silent_file_target_refused' ($code -eq 7 -and (Fremd-Unchanged) -and (Nothing-Registered)) "exit=$code"
+$code = Run-Silent $setup1 @('/S', '/D=Q:\Kein Laufwerk\Voice STT Client')
+Check 'R1.silent_invalid_path_refused' ($code -eq 7 -and (Nothing-Registered)) "exit=$code"
+$long = 'C:\' + ('L' * 200)
+$code = Run-Silent $setup1 @('/S', "/D=$long")
+Check 'R1.silent_too_long_refused' ($code -eq 7 -and -not (Test-Path $long) -and (Nothing-Registered)) "exit=$code"
+Fact 'r1ForeignTarget' (File-List $fremd)
+
+# --- R2 fresh installation with a write failure: own files removed, nothing registered ----------
+$aclTarget = 'C:\Ziel ohne Schreibrecht in Unterordnern'
+New-Item -ItemType Directory -Force -Path $aclTarget | Out-Null
+& icacls.exe $aclTarget /deny "$($env:USERNAME):(CI)(IO)(WD)" | Out-Null
+$code = Run-Silent $setup1 @('/S', "/D=$aclTarget")
+$left = @(Get-ChildItem -LiteralPath $aclTarget -Recurse -Force -ErrorAction SilentlyContinue)
+Check 'R2.write_failure_exit' ($code -eq 8) "exit=$code"
+Check 'R2.rolled_back' ((Test-Path $aclTarget) -and $left.Count -eq 0 -and (Nothing-Registered)) "verbleibend=$($left.Count)"
+& icacls.exe $aclTarget /remove:d "$($env:USERNAME)" | Out-Null
+
+# --- R3 baseline for the update/uninstall error paths: v1 silently, with user data --------------
+[IO.File]::WriteAllText((Join-Path $DataDir 'config.yaml'), $seed, (New-Object System.Text.UTF8Encoding $false))
+$dataHash = Hash (Join-Path $DataDir 'config.yaml')
+$code = Run-Silent $setup1 @('/S')
+$baseline = (File-List $InstDir) -join '|'
+Check 'R3.install' ($code -eq 0 -and (Reg-Values).DisplayVersion -eq $v1.label -and (Test-Path $exe1) -and (Lnk-Target $StartLnk) -eq $exe1) "exit=$code"
+$staging = "$InstDir.update"; $backup = "$InstDir.backup"
+function Old-Intact {
+    $rv = Reg-Values
+    ((File-List $InstDir) -join '|') -eq $baseline -and $rv.DisplayVersion -eq $v1.label -and $rv.MainExe -eq $v1.app -and
+        $rv.UninstallString -eq "`"$(Join-Path $InstDir $v1.uninstall)`"" -and (Lnk-Target $StartLnk) -eq $exe1 -and
+        (Hash (Join-Path $DataDir 'config.yaml')) -eq $dataHash
+}
+
+# --- R4 update with a write failure while staging: the installed version stays unchanged --------
+New-Item -ItemType Directory -Force -Path $staging | Out-Null
+& icacls.exe $staging /deny "$($env:USERNAME):(CI)(IO)(WD)" | Out-Null
+$code = Run-Silent $setup2 @('/S')
+Check 'R4.update_write_failure_exit' ($code -eq 8) "exit=$code"
+Check 'R4.old_installation_kept' (Old-Intact) "version=$((Reg-Values).DisplayVersion)"
+Check 'R4.staging_removed' (-not (Test-Path $staging) -and -not (Test-Path $backup)) 'kein .update/.backup'
+if (Test-Path $staging) { & icacls.exe $staging /remove:d "$($env:USERNAME)" | Out-Null }
+$d = Probe $exe1 'r4-old-version-probe'
+Check 'R4.old_version_runs' ($d.exit -eq 0 -and $d.data.variant -eq 'installed') "exit=$($d.exit)"
+
+# --- R5 update while an installed file is open: refused, nothing changed -------------------------
+$lockedFile = Get-ChildItem -LiteralPath (Join-Path $InstDir '_internal') -Recurse -File | Sort-Object FullName | Select-Object -First 1
+$handle = [IO.File]::Open($lockedFile.FullName, 'Open', 'Read', 'Read')
+$code = Run-Silent $setup2 @('/S')
+Check 'R5.locked_resource_refused' ($code -eq 4) "exit=$code datei=$($lockedFile.Name)"
+Check 'R5.old_installation_kept' (Old-Intact) "version=$((Reg-Values).DisplayVersion)"
+Check 'R5.no_staging_or_backup' (-not (Test-Path $staging) -and -not (Test-Path $backup)) 'kein .update/.backup'
+$handle.Close()
+
+# --- R6 uninstall while an installed file is open: reported, registration and uninstaller kept ---
+$handle = [IO.File]::Open($lockedFile.FullName, 'Open', 'Read', 'Read')
+$code = Run-Silent (Join-Path $InstDir $v1.uninstall) @('/S', "_?=$InstDir")
+$handle.Close()
+Check 'R6.partial_uninstall_exit' ($code -eq 9) "exit=$code"
+Check 'R6.registration_kept' ((Test-Path $UninstKey) -and (Reg-Values).DisplayVersion -eq $v1.label -and (Lnk-Target $StartLnk) -eq $exe1 -and (Test-Path (Join-Path $InstDir $v1.uninstall)) -and (Test-Path $lockedFile.FullName)) 'Apps-Eintrag, Startmenü, Deinstallationsprogramm erhalten'
+Check 'R6.user_data_kept' ((Hash (Join-Path $DataDir 'config.yaml')) -eq $dataHash) 'config.yaml unverändert'
+Fact 'r6ProgramDirAfterPartialUninstall' (File-List $InstDir)
+
+# --- R7 repair by running the same setup again ------------------------------------------------------
+$code = Run-Silent $setup1 @('/S')
+Check 'R7.repair' ($code -eq 0 -and (Old-Intact) -and -not (Test-Path $staging) -and -not (Test-Path $backup)) "exit=$code"
+$d = Probe $exe1 'r7-repaired-probe'
+Check 'R7.repaired_runs' ($d.exit -eq 0 -and $d.data.variant -eq 'installed') "exit=$($d.exit)"
+
+# --- R8 the second uninstall completes -------------------------------------------------------------
+Start-Process -FilePath 'cmd.exe' -ArgumentList @('/c', (Reg-Values).QuietUninstallString) -Wait -WorkingDirectory $Foreign | Out-Null
+$gone = Wait-Gone $UninstKey
+Start-Sleep -Seconds 3
+Check 'R8.uninstalled' ($gone -and -not (Test-Path $InstDir) -and (Nothing-Registered) -and (Apps-Entries) -eq 0) 'vollständig entfernt'
+Check 'R8.user_data_kept' ((Hash (Join-Path $DataDir 'config.yaml')) -eq $dataHash) 'config.yaml unverändert'
 
 $results.summary = [ordered]@{ total = $results.checks.Count; failed = @($results.checks | Where-Object { -not $_.ok }).Count }
 Save-Results
