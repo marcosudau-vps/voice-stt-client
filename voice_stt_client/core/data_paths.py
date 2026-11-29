@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Optional
@@ -115,17 +116,24 @@ def ensure_data_home(layout: DataLayout) -> Path:
     """
     if not layout.portable:
         return layout.home
-    probe = layout.home / ".write-probe"
+    created: Optional[str] = None
     try:
         layout.home.mkdir(parents=True, exist_ok=True)
-        with open(probe, "x", encoding="ascii") as handle:
-            handle.write("ok")
-        probe.unlink()
-    except OSError as exc:
+        # A unique, exclusively created probe: existing files are never opened,
+        # overwritten or removed, only the file this call created itself.
+        handle, created = tempfile.mkstemp(prefix=".write-probe-", suffix=".tmp", dir=layout.home)
         try:
-            probe.unlink(missing_ok=True)
-        except OSError:
-            pass
+            os.write(handle, b"ok")
+        finally:
+            os.close(handle)
+        os.unlink(created)
+        created = None
+    except OSError as exc:
+        if created is not None:
+            try:
+                os.unlink(created)
+            except OSError:
+                pass
         raise DataPathError(
             f"Der portable Datenordner ist nicht beschreibbar: {layout.home}\n"
             "Bitte die EXE in einen beschreibbaren Ordner verschieben. Es wird kein anderer Speicherort verwendet."

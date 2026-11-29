@@ -144,6 +144,44 @@ class EnsureDataHomeTests(unittest.TestCase):
             self.assertIn("nicht beschreibbar", str(caught.exception))
             self.assertEqual(sorted(p.name for p in root.iterdir()), ["Data"])
 
+    def test_existing_files_named_like_the_probe_are_never_touched(self):
+        # R01-C: a foreign file with the former fixed probe name blocked the
+        # probe and was then deleted by the cleanup.
+        with tempfile.TemporaryDirectory() as folder:
+            layout = d.resolve_layout("portable", executable=str(Path(folder) / "x.exe"), environ={})
+            layout.home.mkdir()
+            foreign = {".write-probe": "fremder Inhalt", ".write-probe-keep": "auch fremd", "config.yaml": "a: 1\n"}
+            for name, text in foreign.items():
+                (layout.home / name).write_text(text, encoding="utf-8")
+            self.assertEqual(d.ensure_data_home(layout), layout.home)
+            self.assertEqual({p.name: p.read_text(encoding="utf-8") for p in layout.home.iterdir()}, foreign)
+
+    def test_failed_probe_reports_and_leaves_existing_data_unchanged(self):
+        with tempfile.TemporaryDirectory() as folder:
+            layout = d.resolve_layout("portable", executable=str(Path(folder) / "x.exe"), environ={})
+            layout.home.mkdir()
+            (layout.home / ".write-probe").write_text("fremder Inhalt", encoding="utf-8")
+            (layout.home / "config.yaml").write_text("a: 1\n", encoding="utf-8")
+            denied = PermissionError(13, "Zugriff verweigert")
+            with patch.object(d.tempfile, "mkstemp", side_effect=denied):
+                with self.assertRaises(d.DataPathError) as caught:
+                    d.ensure_data_home(layout)
+            self.assertIn("nicht beschreibbar", str(caught.exception))
+            self.assertIs(caught.exception.__cause__, denied)
+            self.assertEqual({p.name: p.read_text(encoding="utf-8") for p in layout.home.iterdir()},
+                             {".write-probe": "fremder Inhalt", "config.yaml": "a: 1\n"})
+
+    def test_probe_that_cannot_be_written_removes_only_itself(self):
+        with tempfile.TemporaryDirectory() as folder:
+            layout = d.resolve_layout("portable", executable=str(Path(folder) / "x.exe"), environ={})
+            layout.home.mkdir()
+            (layout.home / ".write-probe").write_text("fremder Inhalt", encoding="utf-8")
+            with patch.object(d.os, "write", side_effect=OSError(28, "Kein Speicherplatz")):
+                with self.assertRaises(d.DataPathError):
+                    d.ensure_data_home(layout)
+            self.assertEqual([p.name for p in layout.home.iterdir()], [".write-probe"])
+            self.assertEqual((layout.home / ".write-probe").read_text(encoding="utf-8"), "fremder Inhalt")
+
     def test_established_layout_is_not_created_up_front(self):
         with tempfile.TemporaryDirectory() as folder:
             layout = d.resolve_layout("installed", environ={"VOICESTT_CLIENT_HOME": str(Path(folder) / "h")})
