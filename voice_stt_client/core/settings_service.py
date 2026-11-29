@@ -612,6 +612,9 @@ class SettingsService:
         if isinstance(self.http, _InvalidSettingsOrigin):
             raise ConnectionFailure(ConnectionIssue(Check.ENDPOINT, self.http.code, settings_action=True),
                                     can_retry=False)
+        if self.profile.unresolved.get("v2_profile") == "unreadable_profile":
+            raise ConnectionFailure(ConnectionIssue(Check.PROFILE, "profile_repair_required",
+                detail="unreadable_profile", settings_action=True), can_retry=False)
         await self.load_metadata(preflight=True)
         session.confirm_preflight_metadata()
         profile = self.profile

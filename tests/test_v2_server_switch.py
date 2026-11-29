@@ -765,6 +765,25 @@ class Failure(Harness):
         self.assertIsNone(view.connection.retry_delay)
         self.assertNotIn("synthetic-secret", repr(view))
 
+    async def test_unreadable_profile_remains_visible_without_connecting_or_claiming_retry(self):
+        config = config_in(self.folder.name)
+        config.v2_profile = {"schema_version": 999}
+        runtime, _ = self.runtime(config)
+        running = asyncio.create_task(runtime.run())
+        self.addAsyncCleanup(runtime.shutdown)
+        await until(lambda: runtime.session.status.state == V2TransportState.BLOCKED)
+        view = runtime.get_snapshot()
+        self.assertTrue(view.connection_error)
+        self.assertEqual(view.connection_issue.detail, "unreadable_profile")
+        self.assertEqual(view.connection.retry, "idle")
+        self.assertFalse(view.controls.enabled)
+        self.assertEqual(self.world.a.http.calls, [])
+        self.assertEqual(self.world.a.sockets, [])
+        self.assertFalse(runtime.settings_ui_session().view().connected_ready)
+        self.assertEqual(runtime.config.v2_profile, {"schema_version": 999})
+        await runtime.shutdown()
+        await running
+
     # -- R01: operational exceptions inside the rebind/rollback path ---------
 
     @staticmethod

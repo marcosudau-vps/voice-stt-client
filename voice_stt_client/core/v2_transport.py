@@ -486,6 +486,13 @@ class V2STTSession:
         raise p.ProtocolError("unexpected handshake after admission")
 
     def _completion(self, completion):
+        if (self.status.state == V2TransportState.CONFIGURING and not completion.ack.accepted
+                and completion.ack.result != p.AckResult.SETTINGS_REVISION_CONFLICT):
+            # A Close may already be queued behind this Ack and win the race
+            # against the bootstrap coroutine. Keep the concrete refusal.
+            code = ("suppression_bootstrap_rejected" if completion.command.type == p.CommandType.SUPPRESSION
+                    else "configuration_command_rejected")
+            self._record_issue(self._bootstrap_rejected(code, completion).issue)
         if completion.ack.result == p.AckResult.CLOSING_INPUT:
             self._closing_activation = completion.command.payload.get("activationId")
         self._observe.audit("client.v2.command_completed", generation=completion.generation,

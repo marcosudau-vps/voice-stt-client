@@ -38,7 +38,7 @@ from .v2_server_switch import (PROBE_TIMEOUT, ServerProbeResult, ServerSwitchRes
 from .v2_feedback import V2FeedbackConnection
 from .v2_media import V2MediaConnection
 from .v2_mirror import V2MirrorConnection
-from .v2_profile import migrate_profile
+from .v2_profile import V2Profile, migrate_profile
 from .v2_connection_diagnosis import ConnectionCheck, ConnectionFailure, ConnectionIssue, ConnectionSeverity
 from .v2_transport import TransportStatus, V2STTSession, V2TransportConfig, V2TransportState
 from .version import __version__
@@ -74,7 +74,20 @@ def v2_endpoint(url):
 
 def runtime_profile(config):
     raw = getattr(config, '_v2_migration_source', None)
-    return migrate_profile(raw if raw is not None else asdict(config))
+    try:
+        return migrate_profile(raw if raw is not None else asdict(config))
+    except (AttributeError, TypeError, ValueError):
+        # Keep the original configuration for repair without opening a
+        # session or registering default hotkeys for an unreadable profile.
+        return V2Profile(controls=asdict(ControlConfig(enabled=False)),
+                         unresolved={'v2_profile': 'unreadable_profile'})
+
+
+def runtime_controls(profile):
+    try:
+        return ControlConfig(**profile.controls)
+    except (TypeError, ValueError):
+        return ControlConfig(enabled=False)
 
 
 @dataclass(frozen=True)
@@ -173,13 +186,8 @@ class V2Runtime:
         self.media = V2MediaConnection(self.session, self.audio, logs=self.logs,
             settings_bootstrap=self._bootstrap)
         from .v2_controls import V2ControlService
-        try:
-            controls = ControlConfig(**profile.controls)
-        except (TypeError, ValueError):
-            # Keep the editor available. prepare() rejects the untouched invalid profile.
-            controls = ControlConfig()
         self.controls = V2ControlService(self.session, self.mirror,
-            config=controls, audio_ready=lambda: self.media.audio_available)
+            config=runtime_controls(profile), audio_ready=lambda: self.media.audio_available)
         self.history = history_manager or TranscriptHistoryManager(config.history)
         self.queue = TextInjectionQueue(config, self.history,
             backend if backend is not None else CtypesWindowsInjectionBackend(),

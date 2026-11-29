@@ -70,6 +70,7 @@ DETAILS = {
     "incomplete_schema": "V2-Einstellungsschema ist unvollständig",
     "invalid_trigger_profile": "Trigger- oder Hotkey-Konfiguration ist ungültig",
     "migration_values_need_repair": "Profil enthält ungeklärte Werte aus einer früheren Version",
+    "unreadable_profile": "Profilformat ist ungültig oder wird nicht unterstützt",
     "wake_selection_unavailable": "Wake-Word-Auswahl ist hier nicht verfügbar",
     "settings_revision_conflict": "Server meldet einen Konflikt der Einstellungsrevision",
     "session_settings_rejected": "Server hat die gewünschten Sitzungseinstellungen abgelehnt",

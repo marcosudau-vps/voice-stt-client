@@ -18,7 +18,7 @@ from voice_stt_client.core.settings_service import SettingsError
 from voice_stt_client.core.settings_metadata import ApplyPolicy
 from voice_stt_client.core.v2_controls import ControlConfig, ControlSlot
 from voice_stt_client.core.version import BUILD_IDENTITY, __commit__, __version__
-from voice_stt_client.core.v2_runtime import runtime_profile, v2_endpoint
+from voice_stt_client.core.v2_runtime import runtime_controls, runtime_profile, v2_endpoint
 from .application import DesktopApplication
 from .feedback import V2FeedbackOutput
 from .hotkeys import V2HotkeyManager, fallback_hotkeys
@@ -134,7 +134,7 @@ class V2DesktopApplication(DesktopApplication):
             self._update_overview()
 
     def _create_hotkey_manager(self, config):
-        return V2HotkeyManager(ControlConfig(**runtime_profile(config).controls),
+        return V2HotkeyManager(runtime_controls(runtime_profile(config)),
             on_control=self.bridge.press_control, on_reinsert_last=self.bridge.reinsert_last,
             on_overlay_toggle=self.overlay.toggle_visibility, on_overlay_expand=self.overlay.toggle_expanded,
             backend=self._hotkey_backend,

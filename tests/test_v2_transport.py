@@ -660,6 +660,24 @@ class Transport(unittest.IsolatedAsyncioTestCase):
             await session.request(p.CommandType.SNAPSHOT_REQUEST, commandId=p.new_id())
         self.assertEqual(len(socket.sent), count)
 
+    async def test_concrete_bootstrap_ack_survives_immediately_queued_generic_close(self):
+        socket = FakeWebSocket()
+        async def reply(command):
+            socket.reply(command, "settings_rejected")
+            socket.inbox.put_nowait(close_error(1011))
+        socket.on_send = reply
+        async def bootstrap(session, binding):
+            await session.bootstrap_command(binding, p.CommandType.SETTINGS_PATCH,
+                baseSettingsRevision=0, changes={"activation.followupTimeoutMs": 3000})
+
+        session, _, task, _ = await self.start(socket, bootstrap=bootstrap)
+        status = session.status
+        self.assertFalse(task.done())
+        self.assertEqual((status.state, status.retry), ("backoff", "waiting"))
+        self.assertEqual((status.issue.severity, status.issue.detail), ("error", "settings_rejected"))
+        self.assertEqual((status.latest_issue.severity, status.latest_issue.close_code), ("temporary", 1011))
+        self.assertFalse(await session.send_audio(b"\0\0", 16000))
+
     async def test_malformed_admission_second_hello_and_binary_server_retry(self):
         for frame in (b"\0", "[]", '{"type":"hello.accepted"}'):
             socket = FakeWebSocket(admission=False)
