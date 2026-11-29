@@ -327,6 +327,26 @@ def fixture(args) -> int:
     return 0
 
 
+SANDBOX_COMMAND = (r"cmd.exe /c powershell.exe -NoProfile -ExecutionPolicy Bypass -File "
+                   r"C:\QualIn\windows_sandbox_delivery_test.ps1 > C:\QualOut\powershell.log 2>&1")
+
+
+def render_wsb(run_in: Path, run_out: Path) -> str:
+    """Windows Sandbox configuration: no network, read-only input, XML-escaped values."""
+    from xml.sax.saxutils import escape
+    lines = ["<Configuration>"]
+    lines += [f"  <{name}>Disable</{name}>" for name in ("Networking", "vGPU", "AudioInput", "VideoInput",
+                                                       "ClipboardRedirection", "PrinterRedirection")]
+    lines.append("  <MappedFolders>")
+    for host, guest, readonly in ((run_in, r"C:\QualIn", "true"), (run_out, r"C:\QualOut", "false")):
+        lines.append(f"    <MappedFolder><HostFolder>{escape(str(host))}</HostFolder>"
+                     f"<SandboxFolder>{guest}</SandboxFolder><ReadOnly>{readonly}</ReadOnly></MappedFolder>")
+    lines.append("  </MappedFolders>")
+    lines.append(f"  <LogonCommand><Command>{escape(SANDBOX_COMMAND)}</Command></LogonCommand>")
+    lines.append("</Configuration>")
+    return "".join(line + "\n" for line in lines)
+
+
 def sandbox(args) -> int:
     work = Path(args.work).resolve()
     build = Path(args.build).resolve()
@@ -354,22 +374,7 @@ def sandbox(args) -> int:
     (run_in / "manifest.json").write_text(json.dumps(dict(v1=describe(base), v2=describe(v2),
                                                           portable=base.exe_name("portable")), indent=2),
                                           encoding="utf-8")
-    command = (r"powershell.exe -NoProfile -ExecutionPolicy Bypass -File "
-               r"C:\QualIn\windows_sandbox_delivery_test.ps1 > C:\QualOut\powershell.log 2>&1")
-    wsb = f"""<Configuration>
-  <Networking>Disable</Networking>
-  <vGPU>Disable</vGPU>
-  <AudioInput>Disable</AudioInput>
-  <VideoInput>Disable</VideoInput>
-  <ClipboardRedirection>Disable</ClipboardRedirection>
-  <PrinterRedirection>Disable</PrinterRedirection>
-  <MappedFolders>
-    <MappedFolder><HostFolder>{run_in}</HostFolder><SandboxFolder>C:\\QualIn</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>
-    <MappedFolder><HostFolder>{run_out}</HostFolder><SandboxFolder>C:\\QualOut</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>
-  </MappedFolders>
-  <LogonCommand><Command>cmd.exe /c {command}</Command></LogonCommand>
-</Configuration>
-"""
+    wsb = render_wsb(run_in, run_out)
     config = work / "voice-stt-delivery.wsb"
     config.write_text(wsb, encoding="utf-8")
     subprocess.Popen(["WindowsSandbox.exe", str(config)])
