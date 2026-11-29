@@ -1,4 +1,4 @@
-<#
+﻿<#
   AP-FINAL-DELIVERY: real Setup/Update/Uninstall/Portable test inside a
   disposable Windows Sandbox (no network, no host profile). Started only by
   scripts/qualify_windows_delivery.py, which maps

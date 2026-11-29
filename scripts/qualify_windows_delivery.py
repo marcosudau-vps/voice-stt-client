@@ -153,11 +153,10 @@ def check_pe(rec: Recorder, path: Path, kind: str, label) -> None:
               and strings.get("CompanyName") == artifact_names.PUBLISHER
               and strings.get("ProductVersion") == label.text
               and strings.get("FileVersion") == label.version, json.dumps(strings, ensure_ascii=False))
-    if kind != "setup":
-        rec.check(f"pe.original_filename.{kind}", strings.get("OriginalFilename") == path.name,
-                  strings.get("OriginalFilename"))
+    rec.check(f"pe.original_filename.{kind}", strings.get("OriginalFilename") == path.name,
+              strings.get("OriginalFilename"))
     sizes = icon_group_sizes(path)
-    rec.check(f"pe.icon.{kind}", sizes == ico_sizes(ICON_FILE) if kind != "setup" else bool(sizes), sizes)
+    rec.check(f"pe.icon.{kind}", sizes == ico_sizes(ICON_FILE), sizes)
 
 
 # ----------------------------------------------------------------------------- host checks
