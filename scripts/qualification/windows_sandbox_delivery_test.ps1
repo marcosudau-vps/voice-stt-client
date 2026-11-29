@@ -176,15 +176,19 @@ while (-not $props -and (Get-Date) -lt $deadline) {
     if (-not $props) { Start-Sleep -Milliseconds 500 }
 }
 if ($props) {
-    $tab = $props.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
-        (New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty), 'Details'))
-    if ($tab) { $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() }
     [void][SandboxWin]::SetWindowPos([IntPtr]$props.Current.NativeWindowHandle, [IntPtr]::Zero, 60, 60, 0, 0, 0x0001)
+    # Tab order of an EXE property sheet: Allgemein, Kompatibilität, Digitale Signaturen,
+    # Sicherheit, Details, Vorgängerversionen.
+    [void]$shell.AppActivate($props.Current.Name)
+    Start-Sleep -Milliseconds 700
+    $shell.SendKeys('^{TAB}^{TAB}^{TAB}^{TAB}')
     Start-Sleep -Seconds 1
+    $tab = $props.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
+        (New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty), 'Produktversion'))
     Shot 'exe-eigenschaften-details'
     $props.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
 }
-Check 'S2.properties_details_tab' ([bool]$props -and [bool]$tab) 'Explorer-Eigenschaften, Registerkarte Details'
+Check 'S2.properties_details_tab' ([bool]$props -and [bool]$tab) 'Explorer-Eigenschaften, Registerkarte Details (Feld Produktversion sichtbar)'
 
 # --- S3 installed smokes from a foreign cwd -------------------------------------------------------
 $before = File-List $InstDir
@@ -249,14 +253,14 @@ Check 'S10.shortcuts_removed' (-not (Test-Path $StartLnk) -and -not (Test-Path $
 Check 'S10.autostart_removed' (-not ((Get-ItemProperty $RunKey -ErrorAction SilentlyContinue).'Voice STT Client')) 'Run-Wert entfernt'
 Check 'S10.user_data_kept' ((Hash (Join-Path $DataDir 'config.yaml')) -eq $configHash -and (Test-Path (Join-Path $DataDir 'data\transcript_history.db')) -and (Test-Path (Join-Path $DataDir 'config - Kopie.yaml'))) 'Daten erhalten'
 Check 'S10.no_apps_entry' ((Apps-Entries) -eq 0) "entries=$(Apps-Entries)"
-Fact 'desktopAfterUninstall' @(Get-ChildItem -Name ([Environment]::GetFolderPath('Desktop')))
+Fact 'desktopAfterUninstall' ((Get-ChildItem -Name ([Environment]::GetFolderPath('Desktop'))) -join ' | ')
 
 # --- S11 install again, interactive uninstall with explicit data deletion --------------------------
 $code = Run-Silent $setup2 @('/S')
 Check 'S11.install_again' ($code -eq 0) "exit=$code"
 # A fresh installation after an uninstall does not inherit the earlier desktop choice.
 Check 'S11.no_desktop_without_choice' (-not (Test-Path $DesktopLnk) -and (Reg-Values).DesktopShortcut -eq 0) "lnk=$(Test-Path $DesktopLnk) DesktopShortcut=$((Reg-Values).DesktopShortcut)"
-Fact 'desktopAfterFreshInstall' @(Get-ChildItem -Name ([Environment]::GetFolderPath('Desktop')))
+Fact 'desktopAfterFreshInstall' ((Get-ChildItem -Name ([Environment]::GetFolderPath('Desktop'))) -join ' | ')
 $u = Start-Process -FilePath (Join-Path $InstDir $v2.uninstall) -ArgumentList @('/DELETEUSERDATA') -PassThru -WorkingDirectory $Foreign
 $deadline = (Get-Date).AddSeconds(40)
 $child = $null
