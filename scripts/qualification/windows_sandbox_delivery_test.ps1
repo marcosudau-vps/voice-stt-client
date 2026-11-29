@@ -10,7 +10,14 @@
 param([string]$In = 'C:\QualIn', [string]$Out = 'C:\QualOut')
 
 $ErrorActionPreference = 'Continue'
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class SandboxWin {
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+}
+"@
 $manifest = Get-Content -Raw -Encoding UTF8 (Join-Path $In 'manifest.json') | ConvertFrom-Json
 New-Item -ItemType Directory -Force -Path (Join-Path $Out 'screens') | Out-Null
 $results = [ordered]@{ started = (Get-Date).ToUniversalTime().ToString('o'); checks = @(); facts = [ordered]@{} }
@@ -159,9 +166,25 @@ Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force
 $app = (New-Object -ComObject Shell.Application).Namespace($InstDir).ParseName($v1.app)
 $app.InvokeVerb('properties')
 Start-Sleep -Seconds 3
-$shell.SendKeys('^{TAB}^{TAB}^{TAB}')
-Shot 'exe-eigenschaften-details'
-$shell.SendKeys('{ESC}')
+# Select the "Details" tab by UI Automation (tab order differs between files) and
+# move the dialog into view before the screenshot.
+$props = $null
+$deadline = (Get-Date).AddSeconds(15)
+while (-not $props -and (Get-Date) -lt $deadline) {
+    $props = [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children,
+        [System.Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.Name -like 'Eigenschaften von VoiceSTT-Client*' } | Select-Object -First 1
+    if (-not $props) { Start-Sleep -Milliseconds 500 }
+}
+if ($props) {
+    $tab = $props.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
+        (New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty), 'Details'))
+    if ($tab) { $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() }
+    [void][SandboxWin]::SetWindowPos([IntPtr]$props.Current.NativeWindowHandle, [IntPtr]::Zero, 60, 60, 0, 0, 0x0001)
+    Start-Sleep -Seconds 1
+    Shot 'exe-eigenschaften-details'
+    $props.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+}
+Check 'S2.properties_details_tab' ([bool]$props -and [bool]$tab) 'Explorer-Eigenschaften, Registerkarte Details'
 
 # --- S3 installed smokes from a foreign cwd -------------------------------------------------------
 $before = File-List $InstDir
@@ -226,10 +249,14 @@ Check 'S10.shortcuts_removed' (-not (Test-Path $StartLnk) -and -not (Test-Path $
 Check 'S10.autostart_removed' (-not ((Get-ItemProperty $RunKey -ErrorAction SilentlyContinue).'Voice STT Client')) 'Run-Wert entfernt'
 Check 'S10.user_data_kept' ((Hash (Join-Path $DataDir 'config.yaml')) -eq $configHash -and (Test-Path (Join-Path $DataDir 'data\transcript_history.db')) -and (Test-Path (Join-Path $DataDir 'config - Kopie.yaml'))) 'Daten erhalten'
 Check 'S10.no_apps_entry' ((Apps-Entries) -eq 0) "entries=$(Apps-Entries)"
+Fact 'desktopAfterUninstall' @(Get-ChildItem -Name ([Environment]::GetFolderPath('Desktop')))
 
 # --- S11 install again, interactive uninstall with explicit data deletion --------------------------
 $code = Run-Silent $setup2 @('/S')
 Check 'S11.install_again' ($code -eq 0) "exit=$code"
+# A fresh installation after an uninstall does not inherit the earlier desktop choice.
+Check 'S11.no_desktop_without_choice' (-not (Test-Path $DesktopLnk) -and (Reg-Values).DesktopShortcut -eq 0) "lnk=$(Test-Path $DesktopLnk) DesktopShortcut=$((Reg-Values).DesktopShortcut)"
+Fact 'desktopAfterFreshInstall' @(Get-ChildItem -Name ([Environment]::GetFolderPath('Desktop')))
 $u = Start-Process -FilePath (Join-Path $InstDir $v2.uninstall) -ArgumentList @('/DELETEUSERDATA') -PassThru -WorkingDirectory $Foreign
 $deadline = (Get-Date).AddSeconds(40)
 $child = $null
@@ -250,6 +277,8 @@ if ($child) {
     $shell.SendKeys('{ENTER}')
     Start-Sleep -Seconds 2
     Keys $child '{ENTER}' 'uninstall-05-fertig'
+    $child.Refresh()
+    if (-not $child.HasExited) { [void]$child.CloseMainWindow() }
 }
 Wait-Gone $UninstKey 60 | Out-Null
 Start-Sleep -Seconds 2
