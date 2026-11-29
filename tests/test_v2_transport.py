@@ -3,6 +3,8 @@
 import asyncio
 from copy import deepcopy
 import json
+import socket as sockets_api
+import ssl
 import unittest
 from unittest.mock import patch
 
@@ -139,15 +141,21 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await session.send_audio(b"\0\0", 16000))
         self.assertIsInstance(socket.sent[-1], bytes)
 
-    async def test_missing_and_invalid_bootstrap_permanently_block(self):
+    async def test_missing_bootstrap_stops_and_invalid_bootstrap_retries(self):
         async def fails(session, binding):
             raise ValueError("synthetic")
         for bootstrap in (None, fails):
             with self.subTest(bootstrap=bootstrap):
                 session, socket, task, _ = await self.start(bootstrap=bootstrap, bootstrap_timeout=.01)
-                self.assertEqual(session.status.state, V2TransportState.BLOCKED)
+                expected = V2TransportState.BLOCKED if bootstrap is None else V2TransportState.BACKOFF
+                self.assertEqual(session.status.state, expected)
+                self.assertEqual(session.status.issue.severity, "error")
                 self.assertFalse(await session.send_audio(b"\0\0", 16000))
-                await task
+                if bootstrap is None:
+                    await task
+                else:
+                    self.assertFalse(task.done())
+                await session.stop()
                 self.assertEqual(session.pending_count, 0)
                 self.assertTrue(socket.closed)
 
@@ -223,7 +231,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([x.stateVersion for x in delivered], [1, 2])
 
     async def test_retry_exact_bytes_once_and_timeout_no_new_id(self):
-        session, socket, _, _ = await self.start(ack_timeout=.01)
+        session, socket, _, _ = await self.start(ack_timeout=.05)
         async def drops(message):
             pass
         socket.on_send = drops
@@ -308,25 +316,22 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.status.state, V2TransportState.CLOSED)
         self.assertTrue(socket.closed)
 
-    async def test_close_codes_block_or_reconnect_with_capacity_floor(self):
-        for code in (4400, 4406, 4409, 1011, 1013, 1006):
+    async def test_close_codes_reconnect_with_independent_classification_and_capacity_floor(self):
+        for code in (4400, 4406, 4408, 4409, 1011, 1013, 1006):
             with self.subTest(code=code):
                 socket = FakeWebSocket(admission=False)
                 socket.inbox.put_nowait(close_error(code))
                 session, socket, task, _ = await self.start(socket)
-                if code in (4400, 4406, 4409):
-                    await task
-                    self.assertEqual(session.status.state, V2TransportState.BLOCKED)
-                    self.assertEqual(session.generation, 1)
-                else:
-                    await until(lambda: session.status.state == V2TransportState.BACKOFF)
-                    delay = session.status.retry_delay
-                    self.assertGreaterEqual(delay, 10 if code == 1013 else .5)
+                self.assertEqual(session.status.state, V2TransportState.BACKOFF)
+                self.assertEqual(session.status.issue.close_code, code)
+                self.assertEqual(session.status.issue.severity, "error" if code in (4400, 4406, 4409) else "temporary")
+                self.assertGreaterEqual(session.status.retry_delay, 10 if code == 1013 else .35)
+                self.assertFalse(task.done())
                 await session.stop()
 
-    async def test_4408_only_one_retry_with_stable_process_run_id(self):
-        sockets = [FakeWebSocket(admission=False), FakeWebSocket(admission=False)]
-        for socket in sockets:
+    async def test_repeated_4408_retries_until_ready_with_stable_process_run_id(self):
+        sockets = [FakeWebSocket(admission=False) for _ in range(3)] + [FakeWebSocket()]
+        for socket in sockets[:-1]:
             socket.inbox.put_nowait(close_error(4408))
         calls = 0
         async def connector(*args, **kwargs):
@@ -335,9 +340,15 @@ class Transport(unittest.IsolatedAsyncioTestCase):
             calls += 1
             return socket
         session = V2STTSession(V2TransportConfig(backoff_initial=.01), bootstrap=no_settings, connector=connector)
-        await asyncio.wait_for(session.run(), 1)
-        self.assertEqual(calls, 2)
-        self.assertEqual(session.status.reason, "repeated_hello_timeout")
+        statuses = []
+        session.on_status = statuses.append
+        task = asyncio.create_task(session.run())
+        self.addAsyncCleanup(session.stop)
+        await until(lambda: session.is_ready or task.done())
+        self.assertTrue(session.is_ready)
+        self.assertEqual(calls, 4)
+        self.assertEqual([s.issue.severity for s in statuses if s.state == V2TransportState.BACKOFF],
+                         ["temporary"] * 3)
         self.assertEqual({json.loads(s.sent[0])["clientRunId"] for s in sockets}, {CLIENT_RUN_ID})
 
     async def test_http_upgrade_transient_errors_backoff_then_ready(self):
@@ -363,7 +374,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
                 await until(lambda: session.is_ready or runner.done())
                 self.assertTrue(session.is_ready)
                 self.assertEqual(len(calls), 2)
-                self.assertTrue(any(s.reason == f"http_upgrade_{code}" for s in statuses))
+                self.assertTrue(any(s.issue and s.issue.http_status == code for s in statuses))
                 await session.request(p.CommandType.SNAPSHOT_REQUEST)
                 await session.stop()
                 self.assertTrue(runner.done())
@@ -390,12 +401,15 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(session._ws)
         self.assertEqual(session.pending_count, 0)
 
-    async def test_http_upgrade_auth_configuration_and_invalid_handshake_block_once(self):
-        failures = [(InvalidStatus(Response(code, "synthetic", Headers())), f"http_upgrade_{code}")
-                    for code in (301, 400, 401, 403, 404, 405, 426)]
-        failures += [(InvalidHandshake("synthetic credential must not leak"), "invalid_websocket_handshake"),
-                     (InvalidURI("wss://example.test:bad/ws/v2", "synthetic"), "invalid_endpoint")]
-        for failure, reason in failures:
+    async def test_http_upgrade_auth_configuration_and_invalid_handshake_retries_safely(self):
+        reasons = {200: "unexpected_http_response", 301: "redirect_forbidden", 400: "unexpected_http_response",
+                   401: "http_access_denied", 403: "http_access_denied", 404: "v2_route_unavailable",
+                   405: "v2_route_unavailable", 426: "unexpected_http_response"}
+        failures = [(InvalidStatus(Response(code, "synthetic", Headers())), reason, code)
+                    for code, reason in reasons.items()]
+        failures += [(InvalidHandshake("synthetic credential must not leak"), "invalid_websocket_handshake", None),
+                     (InvalidURI("wss://example.test:bad/ws/v2", "synthetic"), "invalid_endpoint", None)]
+        for failure, reason, code in failures:
             with self.subTest(reason=reason):
                 calls, statuses = [], []
                 async def connector(*args, **kwargs):
@@ -403,18 +417,22 @@ class Transport(unittest.IsolatedAsyncioTestCase):
                     raise failure
                 session = V2STTSession(bootstrap=no_settings, connector=connector)
                 session.on_status = statuses.append
-                await asyncio.wait_for(session.run(), 1)
+                task = asyncio.create_task(session.run())
+                self.addAsyncCleanup(session.stop)
+                await until(lambda: session.status.state in (V2TransportState.BACKOFF, V2TransportState.BLOCKED))
                 self.assertEqual(calls, [1])
-                self.assertEqual(session.status.state, V2TransportState.BLOCKED)
+                self.assertEqual(task.done(), reason == "invalid_endpoint")
+                self.assertEqual(session.status.issue.http_status, code)
                 self.assertEqual(session.status.reason, reason)
-                self.assertNotIn(V2TransportState.BACKOFF, [s.state for s in statuses])
+                self.assertEqual(session.status.issue.severity, "error")
                 self.assertNotIn("credential", repr(statuses))
+                await session.stop()
                 self.assertEqual(session.pending_count, 0)
                 self.assertIsNone(session._runner)
                 self.assertIsNone(session._receiver)
                 self.assertIsNone(session.binding)
 
-    async def test_4408_retry_budget_resets_only_after_ready_between_episodes(self):
+    async def test_backoff_and_binding_reset_only_after_ready_between_episodes(self):
         sockets = [FakeWebSocket(admission=False), FakeWebSocket(),
                    FakeWebSocket(admission=False), FakeWebSocket(session_id=p.new_id())]
         sockets[0].inbox.put_nowait(close_error(4408))
@@ -436,7 +454,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.finish_task, runner)
         self.addAsyncCleanup(session.stop)
         await until(lambda: session.status.state == V2TransportState.CONFIGURING or runner.done())
-        self.assertEqual(session._silent_failures, 1)  # admission alone isn't success
+        self.assertEqual(session._attempt, 1)  # admission alone isn't success
         release.set()
         await until(lambda: session.is_ready or runner.done())
         self.assertTrue(session.is_ready)
@@ -450,7 +468,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         await until(lambda: (session.is_ready and session.generation == 4) or runner.done())
         self.assertTrue(session.is_ready)
         self.assertEqual(len(calls), 4)
-        self.assertEqual(session._silent_failures, 0)
+        self.assertEqual(session._attempt, 0)
         self.assertNotEqual(old.session_id, session.binding.session_id)
         self.assertEqual(lost, [old])
         self.assertFalse(session.dispatch(p.decode_server_message(event("transcription.completed")), old))
@@ -468,15 +486,83 @@ class Transport(unittest.IsolatedAsyncioTestCase):
             socket.push(dict(type=kind, reason=reason, serverVersion="test", serverCommit="unknown",
                              supportedProtocolVersions=[2], errors=[]))
             session, _, task, _ = await self.start(socket)
+            self.assertEqual(session.status.state, V2TransportState.BACKOFF)
+            self.assertEqual(session.status.issue.severity, "temporary" if reason == "session_limit_reached" else "error")
+            self.assertEqual(session.status.issue.server_protocols, (2,))
             if reason == "session_limit_reached":
-                await until(lambda: session.status.state == V2TransportState.BACKOFF)
                 self.assertGreaterEqual(session.status.retry_delay, 10)
-            else:
-                await task
-                self.assertEqual(session.status.state, V2TransportState.BLOCKED)
+            self.assertFalse(task.done())
             self.assertEqual(session.pending_count, 0)
             self.assertEqual(socket.commands, [])
             await session.stop()
+
+    async def test_concrete_refusal_stays_red_through_retries_until_valid_hello(self):
+        refused = [FakeWebSocket(admission=False) for _ in range(4)]
+        commit = "b" * 40
+        payload = dict(type="protocol.incompatible", reason="no_common_protocol_version",
+                       serverVersion="3.0.0", serverCommit=commit, supportedProtocolVersions=[4, 3])
+        refused[0].push(payload)
+        refused[1].push(payload)
+        refused[2].inbox.put_nowait(close_error(4408))
+        refused[3].inbox.put_nowait(close_error(4406))
+        attempts = iter([refused[0], refused[1], sockets_api.gaierror("synthetic-credential"),
+                         refused[2], refused[3], FakeWebSocket()])
+        statuses, messages = [], []
+        async def connector(*args, **kwargs):
+            attempt = next(attempts)
+            if isinstance(attempt, BaseException):
+                raise attempt
+            return attempt
+
+        session = V2STTSession(V2TransportConfig(backoff_initial=.02, backoff_max=.04),
+                               bootstrap=no_settings, connector=connector, jitter=lambda *_: 1)
+        session.on_status = statuses.append
+        session.on_rejected = messages.append
+        task = asyncio.create_task(session.run())
+        self.addAsyncCleanup(session.stop)
+        await until(lambda: session.is_ready or task.done())
+        self.assertTrue(session.is_ready)
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(all("sessionId" not in item.payload for item in messages))
+        backoffs = [s for s in statuses if s.state == V2TransportState.BACKOFF]
+        self.assertEqual([s.retry_delay for s in backoffs], [.02, .04, .04, .04, .04])
+        self.assertEqual([s.latest_issue.code for s in backoffs],
+            ["protocol_incompatible", "protocol_incompatible", "network_lost", "hello_timeout", "protocol_incompatible"])
+        for status in statuses[statuses.index(backoffs[0]):]:
+            if status.state in (V2TransportState.CONFIGURING, V2TransportState.READY):
+                self.assertIsNone(status.issue)
+            else:
+                self.assertEqual(status.issue.severity, "error")
+                self.assertEqual(status.issue.server_protocols, (3, 4))
+                self.assertEqual(status.issue.server.commit, commit)
+        self.assertNotIn("synthetic-credential", repr(statuses))
+        self.assertEqual(session.generation, 6)
+        self.assertTrue(all(sock.closed and not sock.commands for sock in refused))
+
+    async def test_session_refusal_details_and_tls_are_safe_concrete_evidence(self):
+        sock = FakeWebSocket(admission=False)
+        sentinel = "synthetic-credential-do-not-log"
+        sock.push(dict(type="session.rejected", reason="invalid_requested_session",
+            serverVersion="2.0.0", serverCommit="a" * 40, supportedProtocolVersions=[2], errors=[
+                {"field": "requestedSession.wakeWordIds", "code": "wake_word_unavailable", "message": sentinel},
+                {"field": sentinel, "code": sentinel, "message": sentinel}]))
+        session, _, _, _ = await self.start(sock)
+        issue = session.status.issue
+        self.assertEqual(issue.refusal_reason, "invalid_requested_session")
+        self.assertEqual(issue.refusal_errors, (("requestedSession.wakeWordIds", "wake_word_unavailable"),))
+        self.assertTrue(issue.settings_action)
+        self.assertNotIn(sentinel, repr(issue.log_details()))
+
+        async def connector(*args, **kwargs):
+            raise ssl.SSLCertVerificationError(sentinel)
+        session = V2STTSession(bootstrap=no_settings, connector=connector)
+        task = asyncio.create_task(session.run())
+        self.addAsyncCleanup(session.stop)
+        await until(lambda: session.status.state == V2TransportState.BACKOFF)
+        self.assertEqual(session.status.issue.code, "tls_verification_failed")
+        self.assertEqual(session.status.issue.severity, "error")
+        self.assertFalse(task.done())
+        self.assertNotIn(sentinel, repr(session.status))
 
     async def test_endpoint_default_legacy_profile_blocks_without_rewrite(self):
         self.assertEqual(DEFAULT_V2_URL, "wss://stt.voice.marcosudau.com/ws/v2")
@@ -487,7 +573,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(session.config.url, url)
             self.assertEqual(calls, [])
         config = V2TransportConfig(url="wss://custom.example/ws/v2?clientId=desktop")
-        self.assertIsNone(config.endpoint_issue)
+        self.assertEqual(config.endpoint_issue, "invalid_endpoint")
 
     async def test_transport_ping_only_and_no_final_inference_timer(self):
         session, socket, _, calls = await self.start()
@@ -554,7 +640,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
             await session.request(p.CommandType.ACTIVATION, action="refresh", activationId=IDS["activationId"])
         self.assertEqual(len(socket.sent), count)
 
-    async def test_bootstrap_rejected_ack_and_envelope_override_block(self):
+    async def test_bootstrap_rejected_ack_retries_and_envelope_override_is_forbidden(self):
         socket = FakeWebSocket()
         async def reply(command):
             socket.reply(command, "settings_rejected")
@@ -563,8 +649,9 @@ class Transport(unittest.IsolatedAsyncioTestCase):
             await session.bootstrap_command(binding, p.CommandType.SETTINGS_PATCH,
                                             baseSettingsRevision=0, changes={"activation.followupTimeoutMs": 3000})
         session, _, task, _ = await self.start(socket, bootstrap=bootstrap)
-        await task
+        self.assertFalse(task.done())
         self.assertEqual(session.status.reason, "configuration_command_rejected")
+        self.assertEqual(session.status.issue.detail, "settings_rejected")
         self.assertFalse(session.is_ready)
         self.assertEqual(len(socket.commands), 1)
         session, socket, _, _ = await self.start()
@@ -573,19 +660,21 @@ class Transport(unittest.IsolatedAsyncioTestCase):
             await session.request(p.CommandType.SNAPSHOT_REQUEST, commandId=p.new_id())
         self.assertEqual(len(socket.sent), count)
 
-    async def test_malformed_admission_second_hello_and_binary_server_block(self):
+    async def test_malformed_admission_second_hello_and_binary_server_retry(self):
         for frame in (b"\0", "[]", '{"type":"hello.accepted"}'):
             socket = FakeWebSocket(admission=False)
             socket.push(frame)
             session, socket, task, _ = await self.start(socket)
-            await task
-            self.assertEqual(session.status.state, V2TransportState.BLOCKED)
+            self.assertEqual(session.status.state, V2TransportState.BACKOFF)
+            self.assertEqual(session.status.issue.severity, "error")
+            await until(lambda: socket.closed)
             self.assertTrue(socket.closed)
         for frame in (b"\0", FIXTURES["helloAccepted"]):
             session, socket, task, _ = await self.start()
             socket.push(frame)
-            await until(lambda: task.done())
+            await until(lambda: session.status.state == V2TransportState.BACKOFF and session.pending_count == 0)
             self.assertEqual(session.status.reason, "invalid_server_protocol")
+            self.assertFalse(task.done())
             self.assertEqual(session.pending_count, 0)
 
     async def test_cancel_request_stalled_send_and_audio_loss_invalidate(self):
@@ -599,7 +688,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(session.is_ready)
         self.assertEqual(session.pending_count, 0)
         self.assertTrue(socket.closed)
-        session, socket, _, _ = await self.start(ack_timeout=.01)
+        session, socket, _, _ = await self.start(ack_timeout=.05)
         socket.on_send = lambda message: asyncio.Event().wait()
         with self.assertRaises(TimeoutError):
             await session.request(p.CommandType.SNAPSHOT_REQUEST)

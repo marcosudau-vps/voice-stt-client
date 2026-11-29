@@ -1,5 +1,5 @@
 """Read-only projection from the published runtime and feedback ports."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from voice_stt_client.core.activation_mirror import MirrorState
 from voice_stt_client.core.protocol_v2 import InputPhase
@@ -8,18 +8,9 @@ from voice_stt_client.core.v2_feedback import FeedbackSnapshot
 from voice_stt_client.core.v2_runtime import RuntimeView
 
 from .overview_state import Indicator, OverviewState, Tone
+from .connection_presentation import connection_indicator, issue_details
 
 
-TRANSPORT = {
-    "closed": Indicator("Nicht verbunden"),
-    "connecting": Indicator("Verbindung wird aufgebaut", tone=Tone.WARNING),
-    "accepting": Indicator("Verbunden", tone=Tone.SUCCESS),
-    "configuring": Indicator("Verbunden", tone=Tone.SUCCESS),
-    "ready": Indicator("Verbunden", tone=Tone.SUCCESS),
-    "backoff": Indicator("Wiederverbindung läuft", tone=Tone.WARNING),
-    "blocked": Indicator("Verbindungsfehler", tone=Tone.ERROR),
-    "stopping": Indicator("Verbindung wird beendet", tone=Tone.WARNING),
-}
 PHASES = {
     InputPhase.WAITING_FIRST_SPEECH: Indicator(
         "Wartet auf Sprache", "Diktat geöffnet. Sprechen, um die Aufnahme zu beginnen.", Tone.ACTIVE),
@@ -35,25 +26,6 @@ IDLE_TEXT = {
     (True, False): "Bereit für den manuellen Start.",
     (False, True): "Bereit für ein Wake Word.",
     (True, True): "Bereit für Wake Word oder manuellen Start.",
-}
-REASONS = {
-    "network_lost": "Die Verbindung wurde unterbrochen.",
-    "server_restart": "Der Server startet neu.",
-    "session_limit_reached": "Der Server hat zurzeit keine Kapazität für eine neue Sitzung.",
-    "capacity_close": "Der Server meldet vorübergehend ausgelastete Kapazität.",
-    "hello_timeout": "Der Server hat auf die Sitzungsanfrage nicht geantwortet.",
-    "repeated_hello_timeout": "Der Server hat wiederholt auf die Sitzungsanfrage nicht geantwortet.",
-    "invalid_endpoint": "Die gebundene Serveradresse ist ungültig.",
-    "legacy_endpoint_requires_migration": "Die gebundene Serveradresse verwendet eine ältere Route.",
-    "protocol_incompatible": "Client und Server verwenden inkompatible Protokollversionen.",
-    "invalid_server_protocol": "Die Serverantwort entspricht dem V2-Protokoll nicht.",
-    "tls_verification_failed": "Das Serverzertifikat konnte nicht verifiziert werden.",
-    "settings_preflight_failed": "Die Sitzungsvorbereitung ist fehlgeschlagen.",
-    "session_configuration_rejected": "Der Server hat die Sitzungskonfiguration abgelehnt.",
-    "invalid_websocket_handshake": "Der WebSocket-Verbindungsaufbau ist fehlgeschlagen.",
-    "close_4400": "Der Server hat eine Protokollnachricht abgelehnt.",
-    "close_4406": "Der Server unterstützt die angefragte Protokollversion nicht.",
-    "close_4409": "Der Server hat die Sitzung abgelehnt.",
 }
 DIAGNOSTICS = {
     "incomplete": "Der Server meldet unvollständige Diktatergebnisse.",
@@ -185,13 +157,24 @@ def project_overview(view: RuntimeView | None, client: ClientOverviewInputs,
     else:
         dictation = Indicator("Nicht bereit", "Diktatstatus wird nach Sitzungsfreigabe angezeigt.")
 
-    transport = TRANSPORT.get(view.transport, Indicator("Nicht bestätigt"))
-    problem = REASONS.get(view.reason) if view.transport in ("backoff", "blocked") else None
-    if view.transport == "blocked" and problem is None:
-        problem = "Der Verbindungsaufbau konnte nicht abgeschlossen werden."
-    if view.recovery_required and view.transport in ("closed", "blocked"):
-        transport = TRANSPORT["blocked"]
-        problem = "Der bisherige Server konnte nach dem Wechsel nicht wiederhergestellt werden."
+    transport = connection_indicator(view)
+    endpoints = [transport.detail]
+    if view.connection is not None:
+        endpoints.append(f"Konfiguriert · {view.configured_endpoint or 'Adresse ungültig'}")
+        if view.attempted_endpoint:
+            endpoints.append(f"Versucht · {view.attempted_endpoint}")
+        if view.confirmed_endpoint:
+            endpoints.append(f"Bestätigt · {view.confirmed_endpoint}")
+    elif view.endpoint:
+        endpoints.append(view.endpoint)
+    transport = replace(transport, detail="\n".join(filter(None, endpoints)))
+    issue = view.connection_issue
+    problem = issue_details(issue) if issue else None
+    latest = view.connection.latest_issue if view.connection else None
+    if latest and latest != issue:
+        problem = "\n".join(filter(None, (problem, f"Letzter Versuch · {issue_details(latest)}")))
+    if not metadata and issue:
+        identity = issue.server
     if (ready and problem is None and feedback is not None
             and (feedback.generation, feedback.session_id) == (view.generation, view.session_id)):
         problem = next((text for code, text in DIAGNOSTICS.items() if code in feedback.diagnostics), None)

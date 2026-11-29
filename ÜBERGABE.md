@@ -1,3 +1,10 @@
+## AP-FINAL-CONNECTION-R01 · Verbindungsdiagnose und Self-Healing
+
+Die Zustandsautorität liegt in `V2STTSession` und `RuntimeView`. Konkrete Ursachen
+bleiben während automatischer Wiederverbindung sichtbar. Erst eine vollständig
+bestätigte Sitzung zeigt Betriebsbereitschaft. Die lokale Arbeitsakte mit
+Prüfmatrix und Liefernachweisen liegt in `../arbeitsdateien/02_connection_recovery`.
+
 ## AP-FINAL-UI · Lokale Übergabe
 
 Die lokale Arbeitsakte liegt unter `../arbeitsdateien/01_final_ui`. Der

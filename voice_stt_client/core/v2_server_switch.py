@@ -31,7 +31,10 @@ from urllib.parse import urlsplit
 
 from . import protocol_v2 as p
 from .controller import CommandResult
-from .settings_service import NA_KEYS, SettingsError, SettingsHTTP, parse_metadata
+from .settings_service import (NA_KEYS, SettingsError, SettingsHTTP, read_connection_metadata,
+                               read_public_connection_data)
+from .server_metadata import build_identity
+from .v2_connection_diagnosis import ConnectionFailure, ConnectionIssue, ConnectionSeverity
 from .v2_profile import migrate_profile
 
 
@@ -129,6 +132,7 @@ class ServerProbeResult(CommandResult):
     repairs: tuple = ()
     same_endpoint: bool = False
     handshake_verified: bool = False
+    diagnosis: ConnectionIssue | None = None
 
 
 @dataclass(frozen=True)
@@ -191,11 +195,6 @@ def _repairs(profile, schema, requested, catalog):
     return tuple(dict.fromkeys(repairs))
 
 
-async def _get(http, path):
-    response = await http.request("GET", path)
-    return response.status, response.body
-
-
 async def probe_server_candidate(http, candidate: ServerCandidate, profile, *, current_url=None,
                                  timeout=PROBE_TIMEOUT) -> ServerProbeResult:
     """Bounded public reads of one candidate. Mutates nothing but ``http``."""
@@ -208,11 +207,11 @@ async def probe_server_candidate(http, candidate: ServerCandidate, profile, *, c
 
     async def run():
         try:
-            status, health = await _get(http, "/health")
-        except SettingsError as error:
-            return result(False, "unreachable", error.code)
-        if status != 200:
-            return result(False, "not_live", f"health_http_{status}")
+            health = await read_public_connection_data(http, "/health")
+        except ConnectionFailure as error:
+            state["diagnosis"] = issue = error.issue
+            return result(False, "not_live" if issue.http_status else "unreachable",
+                          f"health_http_{issue.http_status}" if issue.http_status else issue.detail or issue.code)
         ok, ready, stt = health.get("ok"), health.get("ready"), health.get("sttReady", True)
         if type(ok) is not bool or type(ready) is not bool or type(stt) is not bool:
             return result(False, "not_live", "invalid_health")
@@ -221,34 +220,25 @@ async def probe_server_candidate(http, candidate: ServerCandidate, profile, *, c
         if not state["ready"]:
             return result(False, "not_ready", "server_not_ready" if ok else "server_unhealthy")
         try:
-            info_status, info = await _get(http, "/api/v2/info")
-            schema_status, schema = await _get(http, "/api/v2/settings/schema")
-            server_status, server = await _get(http, "/api/v2/settings/server")
-            catalog_status, catalog = await _get(http, "/api/v2/wake-words")
-        except SettingsError as error:
-            return result(False, "unreachable", error.code)
-        if schema_status != 200:
-            return result(False, "metadata_invalid", f"schema_http_{schema_status}")
-        if schema.get("protocolVersion") != p.PROTOCOL_VERSION or (
-                info_status == 200 and info.get("protocolVersion") != p.PROTOCOL_VERSION):
-            return result(False, "protocol_incompatible", "protocol_incompatible")
-        if server_status != 200 or catalog_status != 200:
-            return result(False, "metadata_invalid", "metadata_http_failed")
+            info, schema, (definitions, revision, requested, _, parsed) = await read_connection_metadata(
+                http, include_info=True)
+        except ConnectionFailure as error:
+            state["diagnosis"] = issue = error.issue
+            status = ("protocol_incompatible" if issue.code == "protocol_incompatible"
+                      else "unreachable" if issue.severity == ConnectionSeverity.TEMPORARY
+                      else "metadata_invalid")
+            return result(False, status, issue.detail or issue.code)
+        verified = build_identity(schema.get("serverVersion"), schema.get("serverCommit"))
         identity = dict(protocolVersion=p.PROTOCOL_VERSION, serverVersion=schema.get("serverVersion"),
                         serverCommit=schema.get("serverCommit"), serverInstanceId=None, identityStatus=None)
-        if info_status == 200:
-            if info.get("serverCommit") != identity["serverCommit"]:
-                return result(False, "metadata_invalid", "server_identity_inconsistent")
+        if info is not None:
             instance, status_text = info.get("serverInstanceId"), info.get("identityStatus")
-            identity.update(serverInstanceId=instance if isinstance(instance, str) else None,
-                            identityStatus=status_text if isinstance(status_text, str) else None)
-        elif info_status not in (404, 405):
-            return result(False, "metadata_invalid", f"info_http_{info_status}")
+            identity.update(serverInstanceId=instance if p.is_canonical_uuid(instance) else None,
+                            identityStatus=status_text if status_text in ("complete", "incomplete") else None)
+        identity["serverVersion"] = verified.version
+        # The wire allows empty/dev identity. Never surface arbitrary commit text.
+        identity["serverCommit"] = verified.commit or ("unknown" if schema.get("serverCommit") == "unknown" else None)
         state["identity"] = p._freeze(identity)
-        try:
-            definitions, revision, requested, _, parsed = parse_metadata(schema, server, catalog)
-        except SettingsError as error:
-            return result(False, "metadata_invalid", error.code)
         state.update(server_settings_revision=revision, catalog_revision=parsed.revision,
                      wake_backend=requested.get("wakeWord.inferenceBackend"))
         repairs = _repairs(profile, definitions, requested, parsed)

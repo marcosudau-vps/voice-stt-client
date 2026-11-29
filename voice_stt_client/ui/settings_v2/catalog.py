@@ -50,7 +50,7 @@ CONTROL_LABELS = {**HOTKEY_LABELS, "primary_action": "Aktion des primären Hotke
                   "secondary_action": "Aktion des sekundären Hotkeys im Diktat",
                   "enabled": "Diktat-Hotkeys aktiv"}
 CUSTOM_WIDGETS = {"event_sounds": {"string"}, "lefx_rules": {"string"}}
-CUSTOM_ELEMENTS = ("history_table",)
+CUSTOM_ELEMENTS = ("history_table", "connection_status")
 
 
 class CatalogError(RuntimeError):
@@ -186,8 +186,12 @@ def build_catalog(bindings: Mapping) -> dict:
 def split_server_url(url: str) -> dict:
     """``wss://host:port/ws/v2`` -> ServerConnectionEditor value (no request)."""
     from urllib.parse import urlsplit
-    parts = urlsplit(url)
-    return {"address": f"{parts.scheme}://{parts.netloc}", "endpoint": parts.path or "/ws/v2"}
+    from voice_stt_client.core.server_metadata import display_endpoint
+    safe = display_endpoint(url, configured=True)
+    if safe is None:
+        return {"address": "", "endpoint": "/ws/v2"}
+    parts = urlsplit(safe)
+    return {"address": f"{parts.scheme}://{parts.netloc}", "endpoint": parts.path}
 
 
 def register_types(registry: TypeRegistry, *, widget_factory: Callable[[str, Any], Any] | None = None,

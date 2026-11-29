@@ -39,7 +39,8 @@ from .v2_feedback import V2FeedbackConnection
 from .v2_media import V2MediaConnection
 from .v2_mirror import V2MirrorConnection
 from .v2_profile import migrate_profile
-from .v2_transport import V2STTSession, V2TransportConfig, V2TransportState
+from .v2_connection_diagnosis import ConnectionCheck, ConnectionFailure, ConnectionIssue, ConnectionSeverity
+from .v2_transport import TransportStatus, V2STTSession, V2TransportConfig, V2TransportState
 from .version import __version__
 
 logger = logging.getLogger('controller')
@@ -62,7 +63,10 @@ def v2_endpoint(url):
     V1 query parameters describe legacy session wishes and have no V2 effect.
     New trigger/settings wishes come exclusively from the versioned profile.
     """
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except (TypeError, ValueError):
+        return url
     if parts.path == '/ws/transcribe':
         return urlunsplit(parts._replace(path='/ws/v2', query=''))
     return url
@@ -91,6 +95,20 @@ class RuntimeView:
     recovery_required: bool = False
     publication: int = 0
     confirmed_finals: tuple[FinalResult, ...] = field(default=(), repr=False)
+    connection: TransportStatus | None = None
+    configured_endpoint: str | None = None
+    attempted_endpoint: str | None = None
+    confirmed_endpoint: str | None = None
+
+    @property
+    def connection_issue(self) -> ConnectionIssue | None:
+        if self.recovery_required:
+            return ConnectionIssue(ConnectionCheck.ENDPOINT, "endpoint_restore_failed", settings_action=True)
+        return self.connection.issue if self.connection else None
+
+    @property
+    def connection_error(self) -> bool:
+        return bool(self.connection_issue and self.connection_issue.severity == ConnectionSeverity.ERROR)
 
     @property
     def scope(self) -> SessionScope | None:
@@ -127,6 +145,7 @@ class V2Runtime:
         self._stop = asyncio.Event()
         self._shutdown_task = None
         self._runner = None
+        self._transport_failed = asyncio.Event()
         self._commands = set()
         self._transactions = set()
         self._closing = False
@@ -154,8 +173,13 @@ class V2Runtime:
         self.media = V2MediaConnection(self.session, self.audio, logs=self.logs,
             settings_bootstrap=self._bootstrap)
         from .v2_controls import V2ControlService
+        try:
+            controls = ControlConfig(**profile.controls)
+        except (TypeError, ValueError):
+            # Keep the editor available. prepare() rejects the untouched invalid profile.
+            controls = ControlConfig()
         self.controls = V2ControlService(self.session, self.mirror,
-            config=ControlConfig(**profile.controls), audio_ready=lambda: self.media.audio_available)
+            config=controls, audio_ready=lambda: self.media.audio_available)
         self.history = history_manager or TranscriptHistoryManager(config.history)
         self.queue = TextInjectionQueue(config, self.history,
             backend if backend is not None else CtypesWindowsInjectionBackend(),
@@ -194,6 +218,7 @@ class V2Runtime:
     def is_ready(self):
         b, v = self.session.binding, self.mirror.mirror.view
         return bool(not self._closing and self.session.is_ready and b and v.operations_ready
+                    and self.session.status.issue is None
                     and not v.snapshot_pending and (v.generation, v.session_id) == (b.generation, b.session_id))
 
     def get_snapshot(self):
@@ -216,11 +241,15 @@ class V2Runtime:
                                       self._model_health if scope == self._model_scope else None)
         microphone_name = (getattr(self.audio, 'device_name', None)
                            if self.media.audio_available else None)
+        ready = self.is_ready
         return RuntimeView(self.session.generation, b.session_id if b else None,
             self.session.status.state.value, self.session.status.reason,
-            self.is_ready, self._closing, mirror, self.controls.config, endpoint, metadata,
+            ready, self._closing, mirror, self.controls.config, endpoint, metadata,
             microphone_name, self.config.audio.device is None, self.media.hardware_muted,
-            self._restore_pending is not None)
+            self._restore_pending is not None, connection=self.session.status,
+            configured_endpoint=display_endpoint(self.config.server.url, configured=True),
+            attempted_endpoint=display_endpoint(self.session.attempted_url),
+            confirmed_endpoint=endpoint if ready else None)
 
     def _settings_report(self, _report):
         self._publish()
@@ -317,7 +346,7 @@ class V2Runtime:
         await self.settings.bootstrap(session, binding)
         # Metadata has resolved aliases. Persist migration before READY/PCM,
         # preserving original raw bytes via the established backup transaction.
-        if self.config.v2_profile is None or getattr(self.config, '_needs_profile_persist', False):
+        if self._profile_migration_pending() and not self._switch_lock.locked():
             async def migrate():
                 path = getattr(self.config, '_v2_migration_path', getattr(self.config, '_config_source_path', None))
                 if path is not None:
@@ -332,7 +361,14 @@ class V2Runtime:
                     self.config = candidate
                 self.controls.config = ControlConfig(**self.settings.profile.controls)
                 self.config._needs_profile_persist = False
-            await self._transaction(migrate)
+            try:
+                await self._transaction(migrate)
+            except (OSError, SettingsError):
+                raise ConnectionFailure(ConnectionIssue(ConnectionCheck.BOOTSTRAP,
+                    "profile_persistence_failed", settings_action=True)) from None
+
+    def _profile_migration_pending(self):
+        return self.config.v2_profile is None or getattr(self.config, '_needs_profile_persist', False)
 
     async def _persist(self, profile):
         if self.persist_profile is None:
@@ -384,23 +420,25 @@ class V2Runtime:
     async def run(self):
         self._loop = asyncio.get_running_loop()
         self.is_running = True
+        failed = False
         try:
             await asyncio.to_thread(self.queue.start)
-            self._runner = runner = asyncio.create_task(self.session.run(), name='v2-runtime-transport')
-            # BLOCKED keeps the desktop/settings alive for an explicit repair.
+            self._start_transport()
             stopped = asyncio.create_task(self._stop.wait())
+            fatal = asyncio.create_task(self._transport_failed.wait())
             try:
-                done, _ = await asyncio.wait((stopped, runner), return_when=asyncio.FIRST_COMPLETED)
-                # A runner deliberately stopped for a server switch is not a
-                # runtime failure; real transport exceptions still propagate.
-                if runner in done and not self._stop.is_set() and not runner.cancelled():
-                    await runner
+                await asyncio.wait((stopped, fatal), return_when=asyncio.FIRST_COMPLETED)
+                failed = self._transport_failed.is_set() and not self._stop.is_set()
             finally:
-                stopped.cancel()
-                await asyncio.gather(stopped, return_exceptions=True)
-            await self._stop.wait()
+                for task in (stopped, fatal):
+                    task.cancel()
+                await asyncio.gather(stopped, fatal, return_exceptions=True)
+        except Exception:
+            failed = True
         finally:
             await self.shutdown()
+            if failed:
+                self.session.fail_core()
 
     async def _control(self, operation):
         if not self.is_ready:
@@ -477,7 +515,7 @@ class V2Runtime:
         if self.session.binding:
             await self.session.reconnect(self.session.binding, 'user_reconnect')
         elif self._runner is None or self._runner.done():
-            self._runner = asyncio.create_task(self.session.run(), name='v2-runtime-transport')
+            self._start_transport()
         return CommandResult(True, 'reconnecting')
 
     # -- AP-04A: V2 server switch ------------------------------------------
@@ -550,7 +588,7 @@ class V2Runtime:
 
     def _switch_result(self, success, status, candidate, **fields):
         binding = self.session.binding
-        fields.setdefault('connected_url', self.session.config.url)
+        fields.setdefault('connected_url', self.session.config.url if self.is_ready else None)
         fields.setdefault('persisted_url', self.config.server.url)
         return ServerSwitchResult(success, status, fields.pop('message', None), candidate=candidate.url,
             generation=self.session.generation, session_id=binding.session_id if binding else None, **fields)
@@ -699,6 +737,11 @@ class V2Runtime:
 
     def _start_transport(self):
         self._runner = asyncio.create_task(self.session.run(), name='v2-runtime-transport')
+        self._runner.add_done_callback(self._transport_finished)
+
+    def _transport_finished(self, task):
+        if not task.cancelled() and task.exception() is not None and task is self._runner and not self._closing:
+            self._transport_failed.set()
 
     async def _bind_endpoint(self, transport_config, http, profile, server):
         await self.settings.rebind_origin(http, profile)
@@ -719,7 +762,7 @@ class V2Runtime:
             if runner is None or runner.done():
                 return status.reason or 'transport_stopped'
             if status.state == V2TransportState.BACKOFF and status.generation > start_generation:
-                return status.reason or 'connection_failed'
+                return (status.latest_issue.code if status.latest_issue else status.reason) or 'connection_failed'
             if asyncio.get_running_loop().time() >= deadline:
                 return 'admission_timeout'
             await asyncio.sleep(.02)
@@ -727,6 +770,10 @@ class V2Runtime:
     async def _commit_server(self, candidate):
         server = replace(self.config.server, url=candidate.url, health_url=candidate.health_url)
         profile = deepcopy(self.settings.profile)
+        if self._profile_migration_pending():
+            path = getattr(self.config, '_v2_migration_path', getattr(self.config, '_config_source_path', None))
+            if path is not None:
+                await asyncio.to_thread(backup_v1_profile, path)
         if self.persist_server is not None:
             value = self.persist_server(deepcopy(server), deepcopy(profile))
             if inspect.isawaitable(value):
@@ -736,6 +783,8 @@ class V2Runtime:
             new.server, new.v2_profile = server, asdict(profile)
             await asyncio.to_thread(new.save_user)
         self.config.server, self.config.v2_profile = server, asdict(profile)
+        self.config._needs_profile_persist = False
+        self.controls.config = ControlConfig(**profile.controls)
 
     def _publish_safely(self):
         try:

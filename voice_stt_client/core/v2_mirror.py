@@ -14,8 +14,9 @@ from websockets.exceptions import ConnectionClosed
 
 from . import protocol_v2 as p
 from .activation_mirror import ActivationMirror, MirrorState, Reduction
-from .command_tracker import AckAdvice, CommandFailure
-from .v2_transport import V2STTSession, V2TransportState, _Blocked
+from .command_tracker import AckAdvice, CommandFailure, TransportLost
+from .v2_connection_diagnosis import ConnectionFailure
+from .v2_transport import V2STTSession, V2TransportState
 
 
 class V2MirrorConnection:
@@ -66,11 +67,23 @@ class V2MirrorConnection:
         session.on_accepted, session.on_message = accepted, message
         session.on_completion, session.on_lost, session.on_protocol_fault = completion, lost, fault
         session.domain_ready = lambda: self.mirror.view.operations_ready
+        session.await_domain_ready = self._await_bootstrap_snapshot
+
+    async def _await_bootstrap_snapshot(self, session, binding):
+        while session.binding is binding:
+            view = self.mirror.view
+            if view.operations_ready and not view.snapshot_pending:
+                return
+            self._changed.clear()
+            await self._changed.wait()
+        raise TransportLost("session ended during synchronization")
 
     def _publish(self, reduction):
         if "snapshot_required" in reduction.effects:
             self._request_revision += 1
         self._changed.set()
+        if reduction.view.operations_ready and not reduction.view.snapshot_pending:
+            self.session.confirm_resync(reduction.view.generation)
         if self.on_reduction:
             self.on_reduction(reduction)
         if (reduction.view.snapshot_pending or reduction.view.state == MirrorState.RECONNECT_REQUIRED):
@@ -105,9 +118,10 @@ class V2MirrorConnection:
                     pass
                 result = self.mirror.tick(binding.generation, self.clock())
                 self._publish(result)
-        except (CommandFailure, TimeoutError, OSError, ConnectionClosed, _Blocked):
+        except (CommandFailure, TimeoutError, OSError, ConnectionClosed, ConnectionFailure) as error:
             if self.session.binding is binding:
-                await self.session.reconnect(binding, "mirror_snapshot_command_failed")
+                await self.session.reconnect(binding, "mirror_snapshot_command_failed",
+                                             issue=error.issue if isinstance(error, ConnectionFailure) else None)
         finally:
             # Do not let completion of an old-generation task clear a newer task.
             if self._task is asyncio.current_task():

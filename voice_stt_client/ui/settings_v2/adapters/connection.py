@@ -22,6 +22,7 @@ from dynamic_settings.widgets import ConnectionInputError, compose_url
 from voice_stt_client.core.settings_integration.coordinator import OutcomeUnclear
 from voice_stt_client.core.settings_integration.outcomes import message
 
+from ...connection_presentation import issue_details
 from ..catalog import split_server_url
 from .base import PageAdapter, chain, rejected
 
@@ -120,6 +121,9 @@ class ConnectionAdapter(PageAdapter):
         def done(result) -> None:
             status = getattr(result, "status", "core_unavailable")
             text = PROBE_TEXT.get(status, "Test fehlgeschlagen.")
+            diagnosis = getattr(result, "diagnosis", None)
+            if diagnosis is not None:
+                text = issue_details(diagnosis)
             repairs = getattr(result, "repairs", ())
             if repairs:
                 text += " Nicht übertragbar: " + ", ".join(str(r) for r in repairs)

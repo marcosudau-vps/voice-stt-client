@@ -72,25 +72,25 @@ class V2TrayIcon:
         if self._fatal or self._controller.is_disposed:
             return False
         previous = self._view
-        if previous is not None and view.generation < previous.generation:
+        if previous is not None and (view.generation < previous.generation
+                or view.publication and previous.publication and view.publication <= previous.publication):
             return False
         if previous is not None and view.generation != previous.generation:
             self._revision = -1
         self._view = view
 
         switched = previous is not None and previous.endpoint != view.endpoint
-        stopped = view.closing or view.recovery_required or view.transport in _STOPPED
-        blocked = view.transport == Transport.BLOCKED
-        if switched or stopped or blocked or view.microphone_muted:
+        stopped = view.closing or view.recovery_required or view.transport in _STOPPED or view.transport == Transport.BLOCKED
+        if switched or stopped or view.reason == "user_reconnect" or view.microphone_muted:
             self._operational = self._recovery_pending = False
-        if stopped or blocked or self._retrying(view):
+        if not view.ready or view.connection_error:
             self._blink_phase = None
-            if stopped or blocked:
-                self._show(IndicatorColor.YELLOW)
-            else:
+            if not stopped and (self._retrying(view) or view.connection_error):
                 self._recovery_pending |= self._operational
                 self._operational = False
-                self._show(IndicatorColor.YELLOW, animation="pulse_slow")
+            retrying = not stopped and not view.connection_error and self._retrying(view)
+            self._show(IndicatorColor.RED if view.connection_error else IndicatorColor.YELLOW,
+                       animation="pulse_slow" if retrying else "none")
             return True
 
         mirror = view.mirror
@@ -105,23 +105,13 @@ class V2TrayIcon:
     def apply_snapshot(self, snapshot: FeedbackSnapshot, presentation: TrayPresentation) -> bool:
         """Return whether the tray may present the decision's text and actions."""
         view = self._view
-        if (self._fatal or self._controller.is_disposed or view is None or view.closing
-                or view.transport == Transport.BLOCKED
+        if (self._fatal or self._controller.is_disposed or view is None or view.closing or not view.ready
+                or view.connection_error
                 or snapshot.generation != view.generation or snapshot.revision <= self._revision):
             return False
-        session_id = view.session_id
-        if session_id is None and snapshot.availability == MirrorState.DISCONNECTED:
-            # The mirror emits its final disconnected snapshot after the binding is cleared.
-            session_id = view.mirror.session_id
-        runtime_controls_icon = (view.recovery_required or view.transport in _STOPPED
-                                 or self._retrying(view))
-        ready_snapshot = snapshot.availability == MirrorState.READY
-        if (snapshot.session_id != session_id or (view.ready and not ready_snapshot)
-                or (runtime_controls_icon and ready_snapshot)):
+        if snapshot.session_id != view.session_id or snapshot.availability != MirrorState.READY:
             return False
         self._revision = snapshot.revision
-        if runtime_controls_icon:
-            return True
 
         phase = (snapshot.phase, snapshot.activation_id, snapshot.manual_suppressed, snapshot.wake_suppressed)
         if phase != self._blink_phase or not snapshot.audio_available:

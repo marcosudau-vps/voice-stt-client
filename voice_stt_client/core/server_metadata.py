@@ -30,17 +30,19 @@ def build_identity(version, commit, built_at=None, protocol=None) -> BuildIdenti
     )
 
 
-def display_endpoint(url: str) -> str | None:
+def display_endpoint(url: str | None, *, configured=False) -> str | None:
     """Return the bound endpoint without userinfo, query, or fragment."""
     try:
         parts = urlsplit(url)
-        if parts.scheme not in ("ws", "wss") or not parts.hostname or parts.path != "/ws/v2":
+        routes = ("/ws/v2", "/ws/transcribe") if configured else ("/ws/v2",)
+        if (parts.scheme not in ("ws", "wss") or not parts.hostname or parts.path not in routes
+                or any(ord(c) <= 32 or ord(c) == 127 for c in parts.hostname)):
             return None
         host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
         if parts.port is not None:
             host += f":{parts.port}"
         return urlunsplit((parts.scheme, host, parts.path, "", ""))
-    except ValueError:
+    except (TypeError, ValueError):
         return None
 
 

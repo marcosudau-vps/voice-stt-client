@@ -199,7 +199,7 @@ class OverviewPage(QWidget):
         secondary = ("Sitzungsstatus nicht bestätigt" if admission.tone == Tone.NEUTRAL
                      else admission.title)
         self.connection.render(state.transport, self._colors,
-                               detail=state.endpoint or "Serveradresse nicht verfügbar",
+                               detail=state.transport.detail or "Serveradresse nicht verfügbar",
                                secondary=secondary, secondary_tone=admission.tone)
         pending = (f"Ergebnisverarbeitung im Hintergrund · {state.pending_results}"
                    if state.pending_results else "")

@@ -22,6 +22,10 @@ from . import protocol_v2 as p
 from .command_tracker import CommandFailure, TransportLost
 from .v2_profile import V2Profile, migrate_profile
 from .v2_transport import V2TransportState
+from .server_metadata import build_identity
+from .v2_connection_diagnosis import (
+    ConnectionCheck as Check, ConnectionFailure, ConnectionIssue, ConnectionSeverity as Severity, http_failure,
+)
 
 
 NA_KEYS = (
@@ -47,8 +51,8 @@ MODEL_ROUTE_METHODS = {"/api/models": ("GET",), "/api/models/active": ("GET", "P
 class SettingsError(ValueError):
     """Safe machine-readable failure; never includes URL/body/key/exception."""
 
-    def __init__(self, code, *, status=None):
-        self.code, self.status = code, status
+    def __init__(self, code, *, status=None, issue=None):
+        self.code, self.status, self.issue = code, status, issue
         super().__init__(code)
 
 
@@ -56,9 +60,15 @@ def _int(value):
     return type(value) is int and value >= 0
 
 
-def _identity(value):
-    if not isinstance(value, dict) or type(value.get("protocolVersion")) is not int or value["protocolVersion"] != 2:
-        raise SettingsError("invalid_http_protocol")
+def _identity(value, *, route=None):
+    version = value.get("protocolVersion") if isinstance(value, dict) else None
+    if not p.valid_protocol_version(version):
+        raise SettingsError("invalid_http_protocol", issue=ConnectionIssue(
+            Check.METADATA, "invalid_metadata", route=route, detail="invalid_http_protocol"))
+    if version != p.PROTOCOL_VERSION:
+        identity = build_identity(value.get("serverVersion"), value.get("serverCommit"), protocol=version)
+        raise SettingsError("protocol_incompatible", issue=ConnectionIssue(
+            Check.METADATA, "protocol_incompatible", route=route, server=identity, server_protocols=(version,)))
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -82,11 +92,14 @@ class SettingsHTTP:
     def __init__(self, websocket_url: str, *, timeout=5, max_bytes=1024 * 1024):
         try:
             parts = urlsplit(websocket_url)
-            if (parts.scheme not in ("ws", "wss") or not parts.hostname or parts.username or parts.password
-                    or parts.query or parts.fragment or parts.path != "/ws/v2"):
+            if (parts.scheme not in ("ws", "wss") or not parts.hostname or parts.path != p.WEBSOCKET_PATH
+                    or any(c in websocket_url for c in "?#@\\")
+                    or any(ord(c) <= 32 or ord(c) == 127 for c in websocket_url)):
                 raise ValueError
             port = parts.port
-        except ValueError:
+            if port == 0:
+                raise ValueError
+        except (TypeError, ValueError):
             raise SettingsError("invalid_http_origin") from None
         # Plain HTTP is only for an explicit loopback harness/local server.
         if parts.scheme == "ws" and parts.hostname not in ("127.0.0.1", "localhost", "::1"):
@@ -167,10 +180,60 @@ class SettingsHTTP:
         except SettingsError:
             raise
         except (URLError, OSError, ValueError, IncompleteRead) as error:
-            if isinstance(error, ssl.SSLCertVerificationError) or (
-                    isinstance(error, URLError) and isinstance(error.reason, ssl.SSLCertVerificationError)):
+            cause = error.reason if isinstance(error, URLError) else error
+            if isinstance(cause, ssl.SSLCertVerificationError):
                 raise SettingsError("http_tls_verification_failed") from None
+            if method == "GET" and isinstance(cause, TimeoutError):
+                raise SettingsError("http_timeout") from None
             raise SettingsError("http_outcome_unknown" if method != "GET" else "http_unavailable") from None
+
+
+@dataclass(frozen=True)
+class _InvalidSettingsOrigin:
+    code: str
+    origin: None = None
+
+    async def request(self, *args, **kwargs):
+        raise SettingsError(self.code)
+
+
+_READ_FAILURES = {
+    "http_unavailable": ("network_lost", Severity.TEMPORARY),
+    "http_timeout": ("connection_timeout", Severity.TEMPORARY),
+    "http_worker_busy": ("connection_timeout", Severity.TEMPORARY),
+    "http_tls_verification_failed": ("tls_verification_failed", Severity.ERROR),
+    "http_redirect_forbidden": ("redirect_forbidden", Severity.ERROR),
+    "invalid_http_json": ("invalid_metadata", Severity.ERROR),
+    "invalid_http_shape": ("invalid_metadata", Severity.ERROR),
+    "http_response_too_large": ("invalid_metadata", Severity.ERROR),
+}
+
+
+async def read_public_connection_data(http, path, *, optional=False):
+    """Shared GET classification for preflight and the candidate probe."""
+    try:
+        response = await http.request("GET", path)
+    except TimeoutError:
+        raise ConnectionFailure(ConnectionIssue(Check.METADATA, "connection_timeout", Severity.TEMPORARY,
+                                                route=path)) from None
+    except OSError:
+        raise ConnectionFailure(ConnectionIssue(Check.METADATA, "network_lost", Severity.TEMPORARY,
+                                                route=path)) from None
+    except SettingsError as error:
+        code, severity = _READ_FAILURES.get(error.code, ("invalid_metadata", Severity.ERROR))
+        detail = error.code if error.code in _READ_FAILURES else None
+        status = error.status
+        raise ConnectionFailure(ConnectionIssue(Check.METADATA, code, severity,
+            http_status=status if type(status) is int and 100 <= status <= 599 else None,
+            route=path, detail=detail)) from None
+    if optional and response.status in (404, 405):
+        return None
+    if response.status != 200:
+        raise http_failure(Check.METADATA, response.status, route=path)
+    if not isinstance(response.body, dict):
+        raise ConnectionFailure(ConnectionIssue(Check.METADATA, "invalid_metadata", route=path,
+                                                detail="invalid_http_shape"))
+    return response.body
 
 
 @dataclass(frozen=True)
@@ -311,6 +374,9 @@ def parse_metadata(schema, server, catalog, *, target_revision=0):
     both apply exactly the same contract. Returns (definitions, revision,
     requested, effective, WakeCatalog); raises SettingsError otherwise.
     """
+    _identity(schema, route="/api/v2/settings/schema")
+    _identity(server, route="/api/v2/settings/server")
+    _identity(catalog, route="/api/v2/wake-words")
     try:
         schema = p._thaw(p.decode_settings_schema(schema).payload)
     except p.ProtocolError:
@@ -326,6 +392,28 @@ def parse_metadata(schema, server, catalog, *, target_revision=0):
     if parsed_catalog.revision < target_revision:
         raise SettingsError("stale_catalog_response")
     return definitions, revision, requested, effective, parsed_catalog
+
+
+async def read_connection_metadata(http, *, include_info=False, target_revision=0):
+    info = await read_public_connection_data(http, "/api/v2/info", optional=True) if include_info else None
+    try:
+        if info is not None:
+            _identity(info, route="/api/v2/info")
+        schema = await read_public_connection_data(http, "/api/v2/settings/schema")
+        _identity(schema, route="/api/v2/settings/schema")
+        if (not isinstance(schema.get("serverVersion"), str) or not isinstance(schema.get("serverCommit"), str)
+                or not schema["serverCommit"]):
+            raise SettingsError("invalid_schema")
+        if info is not None and any(info.get(key) != schema.get(key) for key in ("serverVersion", "serverCommit")):
+            raise SettingsError("server_identity_changed", issue=ConnectionIssue(
+                Check.METADATA, "server_identity_changed", route="/api/v2/info"))
+        server = await read_public_connection_data(http, "/api/v2/settings/server")
+        catalog = await read_public_connection_data(http, "/api/v2/wake-words")
+        metadata = parse_metadata(schema, server, catalog, target_revision=target_revision)
+    except SettingsError as error:
+        raise ConnectionFailure(error.issue or ConnectionIssue(
+            Check.METADATA, "invalid_metadata", detail=error.code)) from None
+    return info, schema, metadata
 
 
 @dataclass(frozen=True)
@@ -359,11 +447,17 @@ class SettingsService:
         if type(snapshot_timeout) not in (float, int) or not math.isfinite(snapshot_timeout) or snapshot_timeout <= 0:
             raise SettingsError("invalid_snapshot_timeout")
         self.session, self.profile = session, profile
-        self.http = http or SettingsHTTP(session.config.url)
+        if http is None:
+            try:
+                http = SettingsHTTP(session.config.url)
+            except SettingsError as error:
+                http = _InvalidSettingsOrigin(error.code)
+        self.http = http
         self.snapshot_timeout = snapshot_timeout
         self.schema = {}
         self.server_revision = None
         self._server_values_scope = None
+        self._admission_identity = None
         self.server_requested, self.server_effective = {}, {}
         self.catalog = None
         self.catalog_stale = True
@@ -430,6 +524,14 @@ class SettingsService:
 
         session.on_accepted, session.on_message, session.on_lost = accepted, message, lost
         session.prepare = self.prepare
+        session.validate_admission = self.validate_admission
+
+    def validate_admission(self, hello):
+        expected = self._admission_identity
+        supplied = tuple(hello.payload.get(key) for key in ("serverVersion", "serverCommit"))
+        if expected != (self.session.generation, supplied):
+            raise ConnectionFailure(ConnectionIssue(Check.HELLO, "server_identity_changed",
+                server=build_identity(*supplied, protocol=p.PROTOCOL_VERSION)))
 
     def _guard(self, generation, binding=None):
         if self.session.generation != generation or binding is not None and self.session.binding is not binding:
@@ -441,16 +543,22 @@ class SettingsService:
             raise SettingsError("http_read_failed", status=response.status)
         return response.body
 
-    async def load_metadata(self, *, binding=None):
+    async def load_metadata(self, *, binding=None, preflight=False):
         generation = self.session.generation
         async with self._metadata_lock:
             self._guard(generation, binding)
-            schema = await self._get("/api/v2/settings/schema")
-            server = await self._get("/api/v2/settings/server")
-            catalog = await self._get("/api/v2/wake-words")
+            if preflight:
+                _, schema, metadata = await read_connection_metadata(self.http, include_info=True,
+                    target_revision=self._catalog_target_revision)
+            else:
+                schema = await self._get("/api/v2/settings/schema")
+                server = await self._get("/api/v2/settings/server")
+                catalog = await self._get("/api/v2/wake-words")
+                metadata = parse_metadata(schema, server, catalog, target_revision=self._catalog_target_revision)
             self._guard(generation, binding)
-            definitions, revision, requested, effective, parsed_catalog = parse_metadata(
-                schema, server, catalog, target_revision=self._catalog_target_revision)
+            if preflight:
+                self._admission_identity = (generation, (schema["serverVersion"], schema["serverCommit"]))
+            definitions, revision, requested, effective, parsed_catalog = metadata
             self.schema = definitions
             self._adopt_server_values(generation, revision, requested, effective)
             # Revisions can repeat on reconnect, including after a server restart.
@@ -501,21 +609,25 @@ class SettingsService:
                 self._session_refresh_task = None
 
     async def prepare(self, session):
+        if isinstance(self.http, _InvalidSettingsOrigin):
+            raise ConnectionFailure(ConnectionIssue(Check.ENDPOINT, self.http.code, settings_action=True),
+                                    can_retry=False)
+        await self.load_metadata(preflight=True)
+        session.confirm_preflight_metadata()
+        profile = self.profile
         try:
-            await self.load_metadata()
+            profile = migrate_profile({"v2_profile": profile.__dict__}, self.catalog)
+            profile.require_ready()
+            ids = self.catalog.validate_selection(profile.wake_word_ids,
+                backend=self.server_requested["wakeWord.inferenceBackend"], required=profile.wake_word)
         except SettingsError as error:
-            if (error.code in ("http_unavailable", "http_timeout", "http_worker_busy")
-                    or error.code == "http_read_failed" and error.status is not None
-                    and (error.status in (408, 429) or 500 <= error.status < 600)):
-                # Only idempotent metadata GETs reach this boundary. The
-                # transport owns bounded backoff and a fresh preflight/Hello.
-                raise OSError("settings_metadata_temporarily_unavailable") from None
-            raise
-        # Only unresolved wake aliases are automatically repairable by metadata.
-        profile = migrate_profile({"v2_profile": self.profile.__dict__}, self.catalog)
-        profile.require_ready()
-        ids = self.catalog.validate_selection(profile.wake_word_ids,
-            backend=self.server_requested["wakeWord.inferenceBackend"], required=profile.wake_word)
+            raise ConnectionFailure(ConnectionIssue(Check.PROFILE, "profile_repair_required",
+                                                    detail=error.code, settings_action=True)) from None
+        except (ValueError, TypeError):
+            known = ("invalid_trigger_profile", "migration_values_need_repair", "wake_selection_unavailable")
+            detail = next((code for code in known if code in profile.issues), "invalid_profile")
+            raise ConnectionFailure(ConnectionIssue(Check.PROFILE, "profile_repair_required",
+                                                    detail=detail, settings_action=True)) from None
         self.profile = profile
         # Keep the user's inactive selection in the profile; the Hello contract
         # forbids IDs when Wake is disabled. Re-enabling uses the retained wish.
@@ -648,10 +760,16 @@ class SettingsService:
         except SettingsError as error:
             if error.code == "settings_snapshot_timeout":
                 raise TimeoutError("settings_snapshot_timeout") from None
-            raise
+            code = ("bootstrap_settings_rejected" if error.code == "session_settings_rejected"
+                    else "bootstrap_configuration_error")
+            local = error.code in ("invalid_type", "out_of_range", "value_not_allowed", "too_few_items",
+                                   "unknown_key", "wrong_scope", "cross_field_conflict")
+            raise ConnectionFailure(ConnectionIssue(Check.BOOTSTRAP, code,
+                                                    detail=error.code, settings_action=local)) from None
         # Startup cannot have an open activation under the two suppression bits.
         if report.pending and any(key in NA_KEYS for key in report.pending):
-            raise SettingsError("bootstrap_settings_not_effective")
+            raise ConnectionFailure(ConnectionIssue(Check.BOOTSTRAP, "bootstrap_configuration_error",
+                                                    detail="bootstrap_settings_not_effective"))
 
     async def read_server(self):
         generation = self.session.generation
@@ -769,6 +887,7 @@ class SettingsService:
             self.http, self.profile = http, deepcopy(profile)
             self.schema, self.server_revision = {}, None
             self._server_values_scope = None
+            self._admission_identity = None
             self.server_requested, self.server_effective = {}, {}
             self.catalog, self.catalog_stale = None, True
             self._catalog_scope = None

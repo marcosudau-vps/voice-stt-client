@@ -1189,16 +1189,9 @@
       },
       "confirm": "Lokale Diagnosehistorie löschen?"
     },
-    "info.connection_status": {
-      "type": "info",
-      "label": "Verbindungsstatus",
-      "source": {
-        "adapter_status": "profile"
-      }
-    },
     "info.connection_detail": {
       "type": "info",
-      "label": "Server",
+      "label": "Servereinstellungen",
       "source": {
         "value": {
           "adapter": "profile",

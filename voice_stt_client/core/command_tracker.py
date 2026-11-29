@@ -103,7 +103,7 @@ class CommandTracker:
         if settings_revision is not None:
             self.settings_revision = max(self.settings_revision, settings_revision)
 
-    async def request(self, command: Command, send) -> CommandCompletion:
+    async def request(self, command: Command, send, *, retry=True) -> CommandCompletion:
         if self._closed or command.sessionId != self.session_id:
             raise TransportLost("command session is no longer current")
         if self._callers >= self.max_pending:
@@ -120,14 +120,15 @@ class CommandTracker:
                 pending = PendingCommand(command, self.generation, encode_client_message(command), future)
                 self.pending[command.commandId] = pending
                 try:
-                    for attempt in range(self.retries + 1):
+                    retries = self.retries if retry else 0
+                    for attempt in range(retries + 1):
                         if self._closed:
                             raise TransportLost("transport_lost")
                         await asyncio.wait_for(send(pending.wire), self.ack_timeout)
                         try:
                             return await asyncio.wait_for(asyncio.shield(future), self.ack_timeout)
                         except TimeoutError:
-                            if attempt == self.retries:
+                            if attempt == retries:
                                 # No later mutation may pass this domain lock on
                                 # an uncertain session, even before caller cleanup.
                                 self.close()

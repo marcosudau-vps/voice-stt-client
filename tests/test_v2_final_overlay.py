@@ -113,17 +113,22 @@ class OverlayCompositionTests(QtTestCase):
             self.publish(bridge, recovered)  # replay cannot emit another one-shot
             self.assertEqual(widget._circle._appearance.effect, 'confirm')
             self.assertEqual(restarted.call_count, 1)
-        blocked = replace(disconnected(recovered), transport='blocked', publication=11)
+        from voice_stt_client.core.v2_connection_diagnosis import ConnectionCheck, ConnectionIssue
+        from voice_stt_client.core.v2_transport import RetryActivity, TransportStatus, V2TransportState
+        issue = ConnectionIssue(ConnectionCheck.HELLO, "session_rejected")
+        red = TransportStatus(V2TransportState.BACKOFF, recovered.generation, issue.code, .5, issue, RetryActivity.WAITING)
+        blocked = replace(disconnected(recovered), connection=red, publication=11)
         self.publish(bridge, blocked, feedback=False)
         self.assertEqual(widget._circle._appearance.effect, 'none')
-        self.assertIn('Manueller Eingriff', widget._circle.toolTip())
+        self.assertEqual(widget._circle._appearance.background_color, '#CE2028')
+        self.assertIn('Sitzung abgelehnt', widget._circle.toolTip())
         self.publish(bridge, replace(demo_runtime(generation=4), publication=12))
-        self.assertEqual(widget._circle._appearance.effect, 'none')
+        self.assertEqual(widget._circle._appearance.effect, 'confirm')
         bridge.fatal_error.emit('synthetischer Core-Ausfall')
         self.application.processEvents()
         self.publish(bridge, replace(demo_runtime(generation=5), publication=13))
         self.assertEqual(widget._circle._appearance.background_color, '#CE2028')
-        self.assertIn('Neustart erforderlich', widget._circle.toolTip())
+        self.assertIn('Client-Kern ausgefallen', widget._circle.toolTip())
 
     def test_overlap_partials_finals_and_confirmed_linger(self):
         desktop, bridge, _ = self.make_desktop(linger_s=0.1)

@@ -24,6 +24,7 @@ from PySide6.QtWidgets import QMessageBox, QVBoxLayout, QWidget
 from dynamic_settings import (
     ActionResult, ContextChanged, SecretValue, SettingsPanel, SettingsSession, StatusChanged, default_registry,
 )
+from dynamic_settings.ui.builders import InfoElement
 
 from voice_stt_client.core.feedback_mapping import SoundCueId
 from voice_stt_client.core.feedback_sound_editing import (
@@ -32,6 +33,7 @@ from voice_stt_client.core.feedback_sound_editing import (
 from voice_stt_client.core.settings_integration.host_port import SettingsHostPort
 from voice_stt_client.core.settings_metadata import get_config_value
 
+from ..connection_presentation import connection_indicator
 from .adapters import (
     ADMIN_SCOPE, SAVED_KEY, AdminAdapter, AppActionsAdapter, ConnectionAdapter, FeedbackAdapter, LocalAdapter,
     ProfileAdapter,
@@ -46,6 +48,14 @@ ADMIN_AREA = "admin.protected"
 SESSION_TIMEOUT = 140.0       # > SettingsUISession.wait_timeout + reconnect
 COORDINATOR_TIMEOUT = 150.0
 HISTORY_LIMIT = 500
+
+
+class _ConnectionStatusElement(InfoElement):
+    def render(self, view):
+        indicator = connection_indicator(view)
+        text = " · ".join(filter(None, (indicator.title, indicator.detail)))
+        style = {"neutral": "plain", "warning": "warning", "error": "error", "success": "success"}[indicator.tone]
+        self.widget.set_text(f"{self.element.label}: {text}", style)
 
 
 class _HistoryServices:
@@ -94,6 +104,7 @@ class SettingsPage(QWidget):
     logs_requested = Signal()
     dirty_changed = Signal(bool)
     closed = Signal()
+    connection_status_changed = Signal(object)
 
     def __init__(self, host: SettingsHostPort, parent: QWidget | None = None, *,
                  decision_provider: Optional[Callable] = None,
@@ -105,6 +116,7 @@ class SettingsPage(QWidget):
         self._confirm = confirm
         self._started = self._active = self._shut_down = False
         self._runtime_context = None
+        self._runtime_view = None
         self._view_context = None
         self._lefx_catalogue = None
         self._custom_configurator = configurator_factory
@@ -195,6 +207,15 @@ class SettingsPage(QWidget):
         if callable(cancel):
             cancel()
         self.lease.suspend()
+
+    def apply_runtime_view(self, view) -> None:
+        previous = self._runtime_view
+        if previous and (view.generation < previous.generation or
+                view.publication and previous.publication and view.publication <= previous.publication):
+            return
+        self._runtime_view = view
+        self.connection_status_changed.emit(view)
+        self.runtime_context_changed(view.endpoint, view.generation, view.session_id)
 
     def runtime_context_changed(self, endpoint, generation, session_id) -> None:
         context = (endpoint, generation, session_id)
@@ -370,6 +391,11 @@ class SettingsPage(QWidget):
     def _make_element(self, name: str, context):
         if name == "history_table":
             return HistoryElement(context, self.history)
+        if name == "connection_status":
+            widget = _ConnectionStatusElement(context)
+            self.connection_status_changed.connect(widget.render)
+            widget.render(self._runtime_view)
+            return widget
         raise KeyError(name)
 
     def _lefx_configurator(self, parent):

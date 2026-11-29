@@ -26,7 +26,7 @@ from voice_stt_client.core.credential_store import CredentialStore
 from voice_stt_client.core.settings_service import HttpResponse, SettingsError, SettingsHTTP
 from voice_stt_client.core.settings_ui_service import ApplyChoice
 from voice_stt_client.core.v2_profile import V2Profile
-from voice_stt_client.core.v2_runtime import V2Runtime
+from voice_stt_client.core.v2_runtime import V2Runtime, v2_endpoint
 from voice_stt_client.core.v2_server_switch import (
     ServerProbeResult, ServerSwitchResult, normalize_server_candidate, same_endpoint)
 from voice_stt_client.core.v2_transport import V2TransportConfig, V2TransportState
@@ -41,6 +41,8 @@ URL_A = 'wss://stt.voice.marcosudau.com/ws/v2'
 URL_B = 'wss://b.voice-stt.test:8443/ws/v2'
 ORIGIN_A, ORIGIN_B = 'https://stt.voice.marcosudau.com', 'https://b.voice-stt.test:8443'
 SECRET = 'synthetic-admin-key-A'
+COMMIT_A, COMMIT_B = 'a' * 40, 'b' * 40
+INSTANCE_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
 
 async def until(condition, timeout=4):
@@ -60,7 +62,7 @@ class ServerHTTP(FakeHTTP):
         self.health = dict(ok=True, ready=True, sttReady=True, activeSessions=0)
         self.health_status = 200
         self.info = dict(schemaVersion=1, protocolVersion=2, serverVersion=self.schema['serverVersion'],
-                         serverCommit=commit, identityStatus='complete', serverInstanceId='instance-' + commit)
+                         serverCommit=commit, identityStatus='complete', serverInstanceId=INSTANCE_B if commit == COMMIT_B else p.new_id())
         self.down = False
         self.delay = 0
         self.admin_requests = []
@@ -138,8 +140,8 @@ class FakeServer:
 
 class World:
     def __init__(self):
-        self.a = FakeServer(URL_A, ORIGIN_A, 'commit-a')
-        self.b = FakeServer(URL_B, ORIGIN_B, 'commit-b', catalog_revision=7)
+        self.a = FakeServer(URL_A, ORIGIN_A, COMMIT_A)
+        self.b = FakeServer(URL_B, ORIGIN_B, COMMIT_B, catalog_revision=7)
         self.servers = {URL_A: self.a, URL_B: self.b}
         self.http_created = []
 
@@ -288,7 +290,7 @@ class Probe(Harness):
         self.assertEqual((result.status, result.candidate, result.origin), ('ready', URL_B, ORIGIN_B))
         self.assertEqual((result.live, result.healthy, result.ready), (True, True, True))
         self.assertEqual(dict(result.identity), dict(protocolVersion=2, serverVersion=self.world.b.http.schema['serverVersion'],
-            serverCommit='commit-b', serverInstanceId='instance-commit-b', identityStatus='complete'))
+            serverCommit=COMMIT_B, serverInstanceId=INSTANCE_B, identityStatus='complete'))
         self.assertEqual((result.catalog_revision, result.repairs, result.same_endpoint, result.handshake_verified),
                          (7, (), False, False))
         # No WebSocket, no admin key, no write: only idempotent public GETs.
@@ -315,8 +317,8 @@ class Probe(Harness):
              lambda: b.schema.update(protocolVersion=3), lambda: b.schema.update(protocolVersion=2))
         case('info_protocol', 'protocol_incompatible', 'protocol_incompatible',
              lambda: b.info.update(protocolVersion=1), lambda: b.info.update(protocolVersion=2))
-        case('identity', 'metadata_invalid', 'server_identity_inconsistent',
-             lambda: b.info.update(serverCommit='other'), lambda: b.info.update(serverCommit='commit-b'))
+        case('identity', 'metadata_invalid', 'server_identity_changed',
+             lambda: b.info.update(serverCommit='other'), lambda: b.info.update(serverCommit=COMMIT_B))
         case('schema', 'metadata_invalid', 'incomplete_schema',
              lambda: setattr(b, 'saved', b.schema.update(settings=b.schema['settings'][:1]) or deepcopy(self.world.a.http.schema['settings'])),
              lambda: b.schema.update(settings=b.saved))
@@ -339,7 +341,7 @@ class Probe(Harness):
         result = await r.test_server_candidate(URL_B)
         self.assertTrue(result.success)
         self.assertIsNone(result.identity['serverInstanceId'])
-        self.assertEqual(result.identity['serverCommit'], 'commit-b')
+        self.assertEqual(result.identity['serverCommit'], COMMIT_B)
 
     async def test_nontransferable_profile_values_are_listed_not_changed(self):
         r, _ = await self.start(profile=V2Profile(manual=True, wake_word=True, wake_word_ids=['hey_jarvis'],
@@ -371,7 +373,7 @@ class Switch(Harness):
         self.assertIsInstance(result, ServerSwitchResult)
         self.assertEqual((result.success, result.status, result.error), (True, 'switched', None), result)
         self.assertEqual((result.connected_url, result.persisted_url), (URL_B, URL_B))
-        self.assertEqual(result.identity['serverCommit'], 'commit-b')
+        self.assertEqual(result.identity['serverCommit'], COMMIT_B)
         self.assertTrue(r.is_ready)
         self.assertGreater(r.session.generation, generation)
         self.assertIsNot(r.session.binding, old_binding)
@@ -605,12 +607,12 @@ class Failure(Harness):
     async def test_failure_at_each_phase_rolls_back_to_a(self):
         phases = {
             'connect_refused': (lambda b: setattr(b, 'mode', 'down'), 'network_lost'),
-            'handshake_close_4400': (lambda b: setattr(b, 'mode', 'close_4400'), 'close_4400'),
+            'handshake_close_4400': (lambda b: setattr(b, 'mode', 'close_4400'), 'invalid_hello'),
             'admission_timeout': (lambda b: setattr(b, 'mode', 'silent'), 'admission_timeout'),
             'hello_identity_changed': (lambda b: setattr(b, 'hello_commit', 'commit-other'), 'server_identity_changed'),
             # Unknown bootstrap outcome recycles the socket: transport BACKOFF.
-            'bootstrap_lost': (lambda b: setattr(b, 'socket_hook', lambda s: self.drop_suppression(s)), 'network_lost'),
-            'preflight_metadata': (self.fail_metadata_after_probe, 'settings_preflight_failed'),
+            'bootstrap_lost': (lambda b: setattr(b, 'socket_hook', lambda s: self.drop_suppression(s)), 'bootstrap_outcome_unknown'),
+            'preflight_metadata': (self.fail_metadata_after_probe, 'invalid_metadata'),
         }
         for name, (setup, error) in phases.items():
             with self.subTest(phase=name):
@@ -660,7 +662,7 @@ class Failure(Harness):
         result = await r.switch_server(URL_B, context=r.server_switch_context())
         self.assertEqual((result.success, result.status, result.error, result.rollback_error),
                          (False, 'rollback_failed', 'network_lost', 'network_lost'))
-        self.assertEqual((result.connected_url, result.persisted_url), (URL_A, URL_A))
+        self.assertEqual((result.connected_url, result.persisted_url), (None, URL_A))
         self.assertFalse(r.is_ready)
         self.assertFalse(r._runner.done())
         self.assertEqual(r.session.status.state, V2TransportState.BACKOFF)
@@ -685,6 +687,83 @@ class Failure(Harness):
         self.assertEqual(result.status, 'switched', result)
         self.assertTrue(r.is_ready)
         self.assertEqual(self.persisted().server.url, URL_B)
+
+    async def test_legacy_profile_from_red_preflight_rolls_back_then_switches_atomically(self):
+        source, target = self.world.a, self.world.b
+        source.http.info = None
+        source.http.overrides["/api/v2/settings/schema"] = HttpResponse(404, {})
+        target.mode = "close_4400"
+        config = config_in(self.folder.name)
+        configured = URL_A.replace("/ws/v2", "/ws/transcribe")
+        config.server.url = configured
+        config.v2_profile = None
+        config._v2_migration_source = {"session": {"mode": "hotkey", "wake_words": ""}}
+        runtime = V2Runtime(config, connector=self.world.connector, http=source.http,
+            http_factory=self.world.http_factory, backend=MockInjectionBackend(),
+            transport_config=V2TransportConfig(url=v2_endpoint(configured), backoff_initial=.05),
+            switch_timeout=1)
+        running = asyncio.create_task(runtime.run())
+        self.addAsyncCleanup(runtime.shutdown)
+        await until(lambda: runtime.session.status.state == V2TransportState.BACKOFF)
+        view = runtime.get_snapshot()
+        self.assertEqual((view.configured_endpoint, view.attempted_endpoint, view.confirmed_endpoint),
+                         (configured, URL_A, None))
+        self.assertEqual(view.connection_issue.code, "v2_route_unavailable")
+        self.assertTrue(view.connection_error)
+        lease = runtime.settings_ui_session()
+        self.assertFalse(lease.view().connected_ready)
+        self.assertTrue(lease.active)
+        result = await runtime.switch_server(URL_B, context=runtime.server_switch_context())
+        self.assertEqual((result.status, result.error, result.rollback_error),
+                         ("rollback_failed", "invalid_hello", "v2_route_unavailable"))
+        self.assertEqual((result.connected_url, result.persisted_url), (None, configured))
+        self.assertFalse(Path(self.folder.name, "config.yaml").exists())
+        self.assertFalse(runtime._runner.done())
+        self.assertTrue(lease.active)
+        target.mode = "ok"
+        result = await runtime.switch_server(URL_B, context=runtime.server_switch_context())
+        self.assertEqual(result.status, "switched", result)
+        view = runtime.get_snapshot()
+        self.assertEqual((view.configured_endpoint, view.attempted_endpoint, view.confirmed_endpoint),
+                         (URL_B, URL_B, URL_B))
+        self.assertIsNone(view.connection_issue)
+        self.assertEqual(self.persisted().server.url, URL_B)
+        self.assertFalse(lease.active)
+        self.assertTrue(all(socket.closed for socket in target.sockets[:-1]))
+        await runtime.shutdown()
+        await running
+
+    async def test_offline_profile_repair_restarts_hello_and_reaches_runtime_ready(self):
+        config = config_in(self.folder.name, V2Profile(wake_word=True, wake_word_ids=["not-installed"]))
+        runtime, _ = self.runtime(config)
+        runtime.persist_profile = lambda _: None
+        running = asyncio.create_task(runtime.run())
+        self.addAsyncCleanup(runtime.shutdown)
+        await until(lambda: runtime.session.status.state == V2TransportState.BACKOFF)
+        self.assertEqual(runtime.get_snapshot().connection_issue.code, "profile_repair_required")
+        self.assertEqual(self.world.a.sockets, [])
+        lease = runtime.settings_ui_session()
+        profile = asdict(runtime.settings.profile)
+        profile.update(wake_word=False, wake_word_ids=[])
+        await lease.apply_profile(profile, lease.context())
+        await until(lambda: runtime.is_ready)
+        self.assertIsNone(runtime.get_snapshot().connection_issue)
+        self.assertEqual(runtime.get_snapshot().confirmed_endpoint, URL_A)
+        await runtime.shutdown()
+        await running
+
+    async def test_internal_core_failure_claims_no_retry(self):
+        runtime, _ = self.runtime()
+        async def unexpected(*args, **kwargs):
+            raise RuntimeError("synthetic-secret")
+        runtime.session._connector = unexpected
+        await asyncio.wait_for(runtime.run(), 4)
+        view = runtime.get_snapshot()
+        self.assertTrue(view.connection_error)
+        self.assertEqual(view.connection_issue.code, "core_failure")
+        self.assertEqual(view.connection.retry, "idle")
+        self.assertIsNone(view.connection.retry_delay)
+        self.assertNotIn("synthetic-secret", repr(view))
 
     # -- R01: operational exceptions inside the rebind/rollback path ---------
 
@@ -761,7 +840,7 @@ class Failure(Harness):
                     result = await r.switch_server(URL_B, context=r.server_switch_context())
                     self.assertEqual((result.success, result.status, result.error, result.rollback_error),
                                      (False, 'rollback_failed', 'network_lost', 'endpoint_restore_failed'))
-                    self.assertEqual((result.connected_url, result.persisted_url), (URL_A, URL_A))
+                    self.assertEqual((result.connected_url, result.persisted_url), (None, URL_A))
                     # No connection is claimed and nothing runs with a mixed A/B binding.
                     self.assertFalse(r.is_ready)
                     self.assertTrue(r._runner.done())
@@ -953,7 +1032,7 @@ class QtBridge(unittest.TestCase):
         old_lease = lease._bridge._session
         self.assertTrue(self.bridge.test_server_candidate('wss://b.voice-stt.test:8443'))
         probe = self.result('test_server_candidate')
-        self.assertEqual((probe.success, probe.status, probe.identity['serverCommit']), (True, 'ready', 'commit-b'))
+        self.assertEqual((probe.success, probe.status, probe.identity['serverCommit']), (True, 'ready', COMMIT_B))
         self.assertEqual(self.desktop.config.server.url, URL_A)
         context = self.bridge.server_switch_context()
         self.assertEqual(context, asyncio.run_coroutine_threadsafe(

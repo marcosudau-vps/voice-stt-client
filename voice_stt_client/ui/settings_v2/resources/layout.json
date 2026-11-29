@@ -52,7 +52,8 @@
                 "widget": "server_connection"
               },
               {
-                "ref": "info.connection_status",
+                "type": "connection_status",
+                "label": "Verbindungsstatus",
                 "id": "info.connection_status",
                 "name": "info_connection_status"
               },

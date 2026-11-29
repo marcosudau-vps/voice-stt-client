@@ -10,6 +10,7 @@ from floating_overlay_widget import OverlayAppearance, OverlayConfig, create_ove
 from voice_stt_client.core.activation_mirror import MirrorState
 from voice_stt_client.core.protocol_v2 import InputPhase
 from voice_stt_client.core.v2_transport import V2TransportState as Transport
+from .connection_presentation import connection_tooltip
 from .presentation import presentation_for_v2_snapshot
 from .v2_overlay_menu import OverlayTrayMenu
 from .v2_overlay_text import OverlayTranscript
@@ -21,15 +22,6 @@ _GREEN = ('#087A38', '#9BF0AB')
 _ORANGE_DARK, _ORANGE_LIGHT = '#B45309', '#FFC24D'
 _WHITE, _RED, _YELLOW, _DARK, _GREY = '#FFFFFF', '#CE2028', '#FFDD32', '#202020', '#C7CCD2'
 _RETRY = {Transport.CONNECTING, Transport.ACCEPTING, Transport.CONFIGURING, Transport.BACKOFF}
-_TRANSPORT_TEXT = {
-    Transport.CONNECTING: 'Verbindung wird aufgebaut',
-    Transport.ACCEPTING: 'Session wird angenommen',
-    Transport.CONFIGURING: 'Einstellungen werden bestätigt',
-    Transport.BLOCKED: 'Manueller Eingriff erforderlich · Neu verbinden → Server',
-    Transport.BACKOFF: 'Verbindung unterbrochen',
-    Transport.CLOSED: 'Nicht verbunden',
-    Transport.STOPPING: 'Wird beendet',
-}
 
 
 def _starting_position(config, legacy):
@@ -148,7 +140,8 @@ class V2Overlay(QObject):
         if switched or manual or view.closing or view.recovery_required or view.transport in (
                 Transport.CLOSED, Transport.STOPPING) or self._is_muted(view):
             self._reset_recovery()
-        elif not view.ready:
+        elif not view.ready and (view.connection_error or view.transport in _RETRY
+                or view.mirror.state in (MirrorState.RESYNCING, MirrorState.RECONNECT_REQUIRED)):
             self._recovery_pending |= self._operational
             self._operational = self._confirming = False
         self._view = view
@@ -179,7 +172,7 @@ class V2Overlay(QObject):
     def apply_feedback_snapshot(self, snapshot):
         view = self._view
         if (self._disposed or self._fatal or view is None or view.scope is None
-                or view.transport == Transport.BLOCKED
+                or not view.ready or view.connection_error
                 or (snapshot.generation, snapshot.session_id) != (view.generation, view.session_id)
                 or self._snapshot is not None and snapshot.revision < self._snapshot.revision):
             return False
@@ -221,17 +214,17 @@ class V2Overlay(QObject):
     def _appearance(self):
         view = self._view
         if self._fatal:
-            return OverlayAppearance(_RED, _WHITE, tooltip=f'Core-Fehler · Neustart erforderlich\n{self._fatal}')
+            return OverlayAppearance(_RED, _WHITE, tooltip='Voice STT Client – Client-Kern ausgefallen')
         if view is None:
             return OverlayAppearance(_YELLOW, _DARK, tooltip='Voice STT Client startet')
-        if not view.ready or view.closing or view.recovery_required:
+        if view.connection_error:
+            return OverlayAppearance(_RED, _WHITE, tooltip=connection_tooltip(view))
+        if not view.ready or view.closing:
             retrying = not (view.closing or view.recovery_required) and (
                 view.transport in _RETRY or view.transport == Transport.READY and view.scope is not None
                 and view.mirror.state in (MirrorState.RESYNCING, MirrorState.RECONNECT_REQUIRED))
-            text = _TRANSPORT_TEXT.get(view.transport, 'Zustand wird synchronisiert')
-            if view.reason:
-                text = f'{text}\n{view.reason}'
-            return OverlayAppearance(_YELLOW, _DARK, effect='spin' if retrying else 'none', tooltip=text)
+            return OverlayAppearance(_YELLOW, _DARK, effect='spin' if retrying else 'none',
+                                     tooltip=connection_tooltip(view))
         if self._is_muted(view):
             return OverlayAppearance(_GREY, _RED, symbol_ext=True, tooltip='Mikrofon stummgeschaltet')
         mirror = view.mirror
@@ -258,9 +251,10 @@ class V2Overlay(QObject):
         if appearance.effect != 'confirm':
             self._confirming = False
         notes = [appearance.tooltip]
-        if self._hint:
+        connected = self._view is not None and self._view.ready and not self._view.connection_error
+        if self._hint and connected:
             notes.append(self._hint)
-        if self._snapshot is not None and not self._fatal:
+        if self._snapshot is not None and not self._fatal and connected:
             feedback = presentation_for_v2_snapshot(self._snapshot, now=time.monotonic()).tooltip.splitlines()
             notes.extend(line for line in feedback[1:] if line not in notes)
         self.widget.set_appearance(replace(appearance, tooltip='\n'.join(dict.fromkeys(notes))))

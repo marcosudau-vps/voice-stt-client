@@ -153,7 +153,7 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
             await runtime.shutdown()
             await asyncio.gather(running, return_exceptions=True)
         self.addAsyncCleanup(cleanup)
-        await until(lambda: runtime.is_ready or runtime.session.status.state.value == 'blocked' or running.done())
+        await until(lambda: runtime.is_ready or runtime.session.status.state.value in ('blocked', 'backoff') or running.done())
         if running.done(): await running
         if runtime.is_ready:
             await until(lambda: runtime.media._gate or not runtime.media.device_available)
@@ -195,6 +195,8 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
             s.hook = fail
             r, _, _, _, _ = await self.start(profile=V2Profile(desired_settings={KEY: 4000}), socket=s)
             self.assertFalse(r.is_ready)
+            self.assertEqual(r.get_snapshot().connection_issue.code, 'invalid_hello')
+            self.assertEqual(r.session.status.retry, 'waiting')
             self.assertFalse(any(isinstance(x, bytes) for x in s.sent))
             await r.shutdown()
 

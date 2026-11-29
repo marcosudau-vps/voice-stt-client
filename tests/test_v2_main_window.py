@@ -130,8 +130,8 @@ class TestOverviewProjection(unittest.TestCase):
     def test_transport_admission_and_reconnect_are_independent(self):
         runtime = demo_runtime()
         for transport, message, admission in (
-            ("accepting", "Verbunden", "Sitzungsannahme läuft"),
-            ("configuring", "Verbunden", "Zugelassen · noch nicht bereit"),
+            ("accepting", "Sitzungsannahme läuft", "Sitzungsannahme läuft"),
+            ("configuring", "Sitzung wird eingerichtet", "Zugelassen · noch nicht bereit"),
             ("connecting", "Verbindung wird aufgebaut", "Nicht bestätigt"),
             ("backoff", "Wiederverbindung läuft", "Nicht bestätigt"),
             ("blocked", "Verbindungsfehler", "Nicht bestätigt"),
@@ -141,10 +141,11 @@ class TestOverviewProjection(unittest.TestCase):
                                session_id=runtime.session_id if transport == "configuring" else None)
                 state = project_overview(view, CLIENT)
                 self.assertEqual((state.transport.title, state.admission.title), (message, admission))
+                self.assertNotEqual(state.transport.tone, Tone.SUCCESS)
                 self.assertEqual(state.dictation.title, "Nicht bereit")
         changed = replace(runtime, ready=False, mirror=replace(runtime.mirror, snapshot_pending=True))
         state = project_overview(changed, CLIENT)
-        self.assertEqual((state.transport.title, state.admission.title), ("Verbunden", "Wird synchronisiert"))
+        self.assertEqual((state.transport.title, state.admission.title), ("Sitzung wird synchronisiert", "Wird synchronisiert"))
         changed = replace(runtime, transport="closed", session_id=None, recovery_required=True)
         self.assertEqual(project_overview(changed, CLIENT).transport.tone, Tone.ERROR)
 
@@ -346,8 +347,11 @@ class TestMainWindow(QtTestCase):
         self.pump(.03)
         self.assertEqual(desktop.overview_page.dictation.title.text(), "Aufnahme läuft")
 
-    def test_blocked_tray_requires_manual_intervention_even_without_a_feedback_snapshot(self):
+    def test_red_retry_updates_tray_overlay_overview_and_settings_at_same_context(self):
         from tests.test_v2_tray_icon import center, decision_for, disconnected
+        from voice_stt_client.core.v2_connection_diagnosis import ConnectionCheck, ConnectionIssue
+        from voice_stt_client.core.v2_transport import RetryActivity, TransportStatus, V2TransportState
+        from voice_stt_client.ui.settings_v2.page import _ConnectionStatusElement
         from voice_stt_client.ui.presentation import IndicatorColor
 
         desktop, bridge, _, _ = self.make_desktop()
@@ -359,29 +363,55 @@ class TestMainWindow(QtTestCase):
         self.assertEqual(tray.status_action.text(), "Bereit")
         self.assertTrue(tray.toggle_action.isEnabled())
 
-        blocked = replace(disconnected(first), transport="blocked")
-        bridge.snapshot_changed.emit(blocked)
+        desktop.show_settings()
+        desktop.settings_page.navigate_to("info.connection_status")
+        issue = ConnectionIssue(ConnectionCheck.HELLO, "protocol_incompatible", server_protocols=(3,))
+        red = replace(disconnected(first), transport="backoff", reason=issue.code, publication=10,
+            connection=TransportStatus(V2TransportState.BACKOFF, first.generation, issue.code, .5,
+                                       issue, RetryActivity.WAITING))
+        accepting = replace(red, transport="accepting", reason="", publication=9,
+            connection=TransportStatus(V2TransportState.ACCEPTING, first.generation, retry=RetryActivity.ATTEMPTING))
+        bridge.snapshot_changed.emit(accepting)
         self.pump(.03)
-        self.assertEqual(tray.status_action.text(), "Manueller Eingriff erforderlich")
+        page = desktop.settings_page
+        row = page.findChild(_ConnectionStatusElement)
+        self.assertIsNotNone(row)
+        self.assertEqual(row.widget.style_name(), "warning")
+        with patch.object(page.lease, "context_changed", wraps=page.lease.context_changed) as context_changed:
+            bridge.snapshot_changed.emit(red)
+            self.pump(.03)
+            context_changed.assert_not_called()
+        self.assertEqual(row.widget.style_name(), "error")
+        self.assertIn("Nächster Versuch", row.widget.text())
+        self.assertIn("Protokoll inkompatibel", desktop.overview_page.connection.title.text())
+        self.assertIn("Server 3", desktop.overview_page.problem.text())
+        self.assertEqual(desktop.overlay.widget._circle._appearance.background_color, "#CE2028")
+        self.assertEqual(tray.status_action.text(), "Protokoll inkompatibel")
         tooltip = tray.tray.toolTip()
-        self.assertIn("Manueller Eingriff erforderlich", tooltip)
-        self.assertIn("„Neu verbinden“ → „Server“", tooltip)
+        self.assertIn("Voice STT Client", tooltip)
+        self.assertIn("Wird erneut versucht", tooltip)
+        self.assertNotIn(issue.code, tooltip)
+        self.assertLessEqual(len(tooltip.encode("utf-16-le")) // 2, 127)
         self.assertFalse(tray.toggle_action.isEnabled())
 
-        bridge.feedback_decision_received.emit(decision_for(blocked, 2))
+        page.lease.availability_changed.emit(True, "")
+        bridge.snapshot_changed.emit(accepting)  # stale publication in the same generation/scope
+        bridge.feedback_decision_received.emit(decision_for(red, 2))
         bridge.feedback_decision_received.emit(decision_for(first, 3))
         self.pump(.03)
-        self.assertEqual(tray.status_action.text(), "Manueller Eingriff erforderlich")
+        self.assertEqual(row.widget.style_name(), "error")
+        self.assertEqual(tray.status_action.text(), "Protokoll inkompatibel")
         self.assertEqual(tray.tray.toolTip(), tooltip)
         self.assertFalse(tray.toggle_action.isEnabled())
-        self.assertEqual(center(tray.tray.icon()).name(), IndicatorColor.YELLOW.value)
+        self.assertEqual(center(tray.tray.icon()).name(), IndicatorColor.RED.value)
+        self.assertFalse(tray._v2_icon._controller.is_animating)
 
         self.assertTrue(tray.reconnect_server_action.isEnabled())
         with patch.object(tray, "notify"):
             tray.reconnect_server_action.trigger()
         self.assertIn("reconnect_server", bridge.calls)
-        restored = demo_runtime(generation=2, session="manual")
-        bridge.snapshot_changed.emit(replace(restored, transport="connecting", ready=False, session_id=None))
+        restored = replace(demo_runtime(generation=2, session="manual"), publication=12)
+        bridge.snapshot_changed.emit(replace(restored, transport="connecting", ready=False, session_id=None, publication=11))
         self.pump(.03)
         self.assertIn("Verbindung wird aufgebaut", tray.tray.toolTip())
         bridge.snapshot_changed.emit(restored)
@@ -391,7 +421,7 @@ class TestMainWindow(QtTestCase):
         self.assertEqual(tray.tray.toolTip(), "RealtimeSTT – Bereit")
         self.assertTrue(tray.toggle_action.isEnabled())
         self.assertEqual(center(tray.tray.icon()).name(), IndicatorColor.DARK_GREEN.value)
-        self.assertFalse(tray._v2_icon._controller.is_animating)
+        self.assertEqual(row.widget.style_name(), "success")
 
     def test_late_blocked_runtime_view_keeps_worker_fatal_tray_presentation(self):
         from tests.test_v2_tray_icon import center, disconnected
@@ -402,8 +432,8 @@ class TestMainWindow(QtTestCase):
         bridge.fatal_error.emit("Synthetischer Core-Abbruch")
         bridge.snapshot_changed.emit(replace(disconnected(demo_runtime()), transport="blocked"))
         self.pump(.03)
-        self.assertEqual(tray.status_action.text(), "Core-Fehler")
-        self.assertIn("Synthetischer Core-Abbruch", tray.tray.toolTip())
+        self.assertEqual(tray.status_action.text(), "Client-Kern ausgefallen")
+        self.assertEqual(tray.tray.toolTip(), "Voice STT Client – Client-Kern ausgefallen")
         self.assertEqual(center(tray.tray.icon()).name(), IndicatorColor.RED.value)
 
     def test_embedded_logs_ignore_hidden_replies_and_restart_on_reopen(self):

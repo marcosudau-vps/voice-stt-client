@@ -40,10 +40,13 @@ def catalog_body(revision=1):
 class FakeHTTP:
     def __init__(self):
         self.schema, self.server, self.catalog = deepcopy(SCHEMA), deepcopy(SERVER), catalog_body()
-        self.server["serverVersion"] = self.schema["serverVersion"]
+        identity = {key: FIXTURES["helloAccepted"][key] for key in ("serverVersion", "serverCommit")}
+        self.schema.update(identity)
+        self.server.update(identity)
         self.calls = []
         self.patch_status = 200
         self.fail_path = None
+        self.overrides = {}
         self.hook = None
         self.unknown_after_apply = False
 
@@ -54,6 +57,14 @@ class FakeHTTP:
         if path == self.fail_path:
             raise SettingsError("synthetic_http_failure")
         if method == "GET":
+            if path in self.overrides:
+                value = self.overrides[path]
+                if isinstance(value, Exception):
+                    raise value
+                return value
+            if path == "/api/v2/info":
+                return HttpResponse(200, {key: self.schema[key] for key in
+                    ("protocolVersion", "serverVersion", "serverCommit") if key in self.schema})
             return HttpResponse(200, deepcopy(self.schema if path.endswith("schema") else self.server if path.endswith("server") else self.catalog))
         if self.patch_status != 200:
             return HttpResponse(self.patch_status, {})
@@ -75,10 +86,10 @@ class FakeHTTP:
 
 
 class SettingsSocket(FakeWebSocket):
-    def __init__(self):
-        super().__init__()
+    def __init__(self, *, session_id=None):
+        super().__init__(session_id=session_id)
         self.state = deepcopy(FIXTURES["snapshot"])
-        self.state.update(settingsRevision=0, stateVersion=0, lastEventSeq=0)
+        self.state.update(settingsRevision=0, stateVersion=0, lastEventSeq=0, sessionId=self.session_id)
         self.state["trigger"]["suppressed"] = dict(manual=True, wakeWord=True)
         self.on_send = self.respond
         self.conflicts = 0
@@ -92,6 +103,7 @@ class SettingsSocket(FakeWebSocket):
         if isinstance(wire, str) and json.loads(wire)["type"] == "hello":
             self.sent.append(wire)
             hello = deepcopy(FIXTURES["helloAccepted"])
+            hello["sessionId"] = hello["logAccess"]["sessionId"] = self.session_id
             hello["snapshot"] = {key: value for key, value in deepcopy(self.state).items() if key != "type"}
             self.push(hello)
         else:
@@ -293,7 +305,8 @@ class Service(unittest.IsolatedAsyncioTestCase):
     async def test_preflight_then_na_patch_snapshot_suppression_ready(self):
         session, service, socket, http = await self.start()
         self.assertTrue(session.is_ready)
-        self.assertEqual(len(http.calls), 3)
+        self.assertEqual([path for _, path, _ in http.calls], ["/api/v2/info", "/api/v2/settings/schema",
+            "/api/v2/settings/server", "/api/v2/wake-words"])
         hello = json.loads(socket.sent[0])
         self.assertEqual(hello["runtimeSuppression"], dict(manual=True, wakeWord=True))
         types = [x["type"] for x in socket.commands]
@@ -304,7 +317,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report.server_revision, SERVER["settingsRevision"])
         self.assertFalse(report.pending.get(KEY))
 
-    async def test_media_availability_rejection_blocks_before_settings_audio(self):
+    async def test_media_availability_rejection_retries_before_settings_audio(self):
         from tests.test_v2_audio_recovery import Capture
         from voice_stt_client.core.config import ServerConfig, EventStreamConfig
         from voice_stt_client.core.session_coordinator import DualSessionCoordinator
@@ -319,8 +332,10 @@ class Service(unittest.IsolatedAsyncioTestCase):
         media.set_device_available(False)
         task = asyncio.create_task(session.run())
         try:
-            await until(task.done)
-            self.assertEqual(session.status.state.value, "blocked")
+            await until(lambda: session.status.state.value == "backoff")
+            self.assertEqual(session.status.issue.code, "configuration_command_rejected")
+            self.assertEqual(session.status.issue.severity, "error")
+            self.assertFalse(task.done())
             self.assertEqual(capture.starts, 0)
             self.assertFalse(any(x["type"] in (p.CommandType.SETTINGS_PATCH, p.CommandType.SUPPRESSION) for x in socket.commands))
         finally:
@@ -335,10 +350,12 @@ class Service(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(patches[0]["commandId"], patches[1]["commandId"])
         self.assertEqual(service.report().session_revision, 2)
 
-    async def test_repeated_conflict_blocks_no_audio_no_activation(self):
+    async def test_repeated_conflict_retries_no_audio_no_activation(self):
         socket = SettingsSocket(); socket.conflicts = 2
         session, service, socket, http = await self.start(socket=socket)
-        self.assertEqual(session.status.state.value, "blocked")
+        self.assertEqual(session.status.state.value, "backoff")
+        self.assertEqual(session.status.issue.detail, "settings_revision_conflict")
+        self.assertEqual(session.status.issue.severity, "error")
         self.assertFalse(await session.send_audio(b'\0\0', 16000))
         with self.assertRaises(TransportLost):
             await session.request(p.CommandType.ACTIVATION, action="activate", source="manual")
@@ -367,6 +384,71 @@ class Service(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(socket.sent, [])
         session, service, socket, http = await self.start(profile=V2Profile(wake_word=True, wake_word_ids=["missing"]))
         self.assertEqual(socket.sent, [])
+
+    async def test_connection_preflight_classifies_status_protocol_and_invalid_metadata(self):
+        schema, info = "/api/v2/settings/schema", "/api/v2/info"
+        cases = [
+            (schema, HttpResponse(code, {}), reason, severity, ())
+            for code, reason, severity in (
+                (404, "v2_route_unavailable", "error"), (405, "v2_route_unavailable", "error"),
+                (401, "http_access_denied", "error"), (403, "http_access_denied", "error"),
+                (302, "redirect_forbidden", "error"), (206, "unexpected_http_response", "error"),
+                (408, "http_temporarily_unavailable", "temporary"),
+                (429, "http_temporarily_unavailable", "temporary"),
+                (502, "http_temporarily_unavailable", "temporary"))
+        ] + [
+            (info, HttpResponse(200, {"protocolVersion": 1}), "protocol_incompatible", "error", (1,)),
+            (info, HttpResponse(200, {"protocolVersion": True}), "invalid_metadata", "error", ()),
+            (info, HttpResponse(200, {}), "invalid_metadata", "error", ()),
+            (schema, HttpResponse(200, {"protocolVersion": 2}), "invalid_metadata", "error", ()),
+            (schema, SettingsError("http_tls_verification_failed"), "tls_verification_failed", "error", ()),
+            (schema, SettingsError("invalid_http_json", status=200), "invalid_metadata", "error", ()),
+            (schema, SettingsError("http_redirect_forbidden", status=307), "redirect_forbidden", "error", ()),
+            (schema, SettingsError("http_worker_busy"), "connection_timeout", "temporary", ()),
+            (schema, SettingsError("http_timeout"), "connection_timeout", "temporary", ()),
+            (schema, SettingsError("http_unavailable"), "network_lost", "temporary", ()),
+        ]
+        for path, response, reason, severity, protocols in cases:
+            with self.subTest(path=path, reason=reason, status=response.status):
+                http = FakeHTTP()
+                if response.status == 404:
+                    http.overrides[info] = HttpResponse(404, {})  # Legacy HTTP service without V2.
+                http.overrides[path] = response
+                session, _, socket, _ = await self.start(http=http)
+                status = session.status
+                self.assertEqual((status.state, status.retry, status.issue.code, status.issue.severity),
+                                 ("backoff", "waiting", reason, severity))
+                self.assertEqual(status.issue.server_protocols, protocols)
+                self.assertGreaterEqual(status.retry_delay, 10 if response.status == 429 else .35)
+                self.assertEqual(socket.sent, [])
+                self.assertEqual({method for method, _, _ in http.calls}, {"GET"})
+                await session.stop()
+
+    async def test_uncertain_bootstrap_mutation_never_replays_on_old_session(self):
+        first, second = SettingsSocket(), SettingsSocket(session_id=p.new_id())
+        first.drop = p.CommandType.SETTINGS_PATCH
+        attempts = iter((first, second))
+        async def connector(*args, **kwargs):
+            return next(attempts)
+        session = V2STTSession(V2TransportConfig(ack_timeout=.08, backoff_initial=.02, command_retries=1),
+                               connector=connector)
+        service = SettingsService(session, V2Profile(desired_settings={KEY: 4000}), http=FakeHTTP())
+        session.bootstrap = service.bootstrap
+        statuses = []
+        session.on_status = statuses.append
+        task = asyncio.create_task(session.run())
+        try:
+            await until(lambda: session.is_ready or task.done())
+            self.assertTrue(session.is_ready)
+            for sock in (first, second):
+                self.assertEqual(sum(x["type"] == p.CommandType.SETTINGS_PATCH for x in sock.commands), 1)
+            self.assertIn("bootstrap_outcome_unknown", [s.reason for s in statuses])
+            self.assertTrue(first.closed)
+            self.assertEqual(session.binding.session_id, second.session_id)
+        finally:
+            await session.stop()
+            await service.close()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def test_ns_preferences_unsupported_selection_next_hello_no_patch(self):
         profile = V2Profile(desired_settings={"wakeWord.noiseSuppressionEnabled": True, "wakeWord.vadThreshold": .5})
@@ -507,7 +589,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(service.catalog_stale)
         self.assertIs(service.catalog, previous)
         self.assertEqual(service.last_metadata_error, "catalog_refresh_failed")
-        self.assertEqual(len(http.calls), 9)  # Initial load plus exactly two reads.
+        self.assertEqual(len(http.calls), 10)  # Preflight with info plus exactly two metadata refreshes.
 
     async def test_bootstrap_new_wish_during_confirmation_cannot_claim_ready(self):
         socket = SettingsSocket()

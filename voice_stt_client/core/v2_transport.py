@@ -16,18 +16,30 @@ import ssl
 from urllib.parse import urlsplit
 
 from websockets.asyncio.client import connect
+from websockets import exceptions as ws_errors
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus, InvalidURI
+from websockets.exceptions import InvalidMessage
 
 from . import protocol_v2 as p
 from .command_tracker import CommandCompletion, CommandTracker, CommandTimeout, TransportLost
 from .observability.adapters.client_events import ClientEventEmitter
 from .observability.ingress import NULL_INGRESS
+from .server_metadata import build_identity
+from .v2_connection_diagnosis import (
+    ConnectionCheck as Check, ConnectionFailure, ConnectionIssue, ConnectionSeverity as Severity,
+    handshake_refusal, http_failure,
+)
 from .version import __version__, __commit__
 
 
 DEFAULT_V2_URL = "wss://stt.voice.marcosudau.com/ws/v2"
 # Import once per process, shared by all transport objects and reconnects.
 CLIENT_RUN_ID = p.new_id()
+_UPGRADE_STATUS_ERRORS = (InvalidStatus,) + tuple(
+    getattr(ws_errors, name) for name in ("InvalidProxyStatus",) if hasattr(ws_errors, name))
+_INVALID_HANDSHAKES = (InvalidHandshake,) + tuple(
+    getattr(ws_errors, name) for name in ("InvalidProxyMessage",) if hasattr(ws_errors, name))
+_INVALID_PROXIES = tuple(getattr(ws_errors, name) for name in ("InvalidProxy",) if hasattr(ws_errors, name))
 
 
 class V2TransportState(StrEnum):
@@ -41,12 +53,21 @@ class V2TransportState(StrEnum):
     STOPPING = "stopping"
 
 
+class RetryActivity(StrEnum):
+    IDLE = "idle"
+    ATTEMPTING = "attempting"
+    WAITING = "waiting"
+
+
 @dataclass(frozen=True)
 class TransportStatus:
     state: V2TransportState
     generation: int
     reason: str = ""
     retry_delay: float | None = None
+    issue: ConnectionIssue | None = None
+    retry: RetryActivity = RetryActivity.IDLE
+    latest_issue: ConnectionIssue | None = None
 
 
 @dataclass(frozen=True)
@@ -98,22 +119,22 @@ class V2TransportConfig:
     def endpoint_issue(self) -> str | None:
         try:
             url = urlsplit(self.url)
-            if url.scheme not in ("ws", "wss") or not url.hostname or url.username or url.password or url.fragment:
+            if (url.scheme not in ("ws", "wss") or not url.hostname or url.port == 0
+                    or any(c in self.url for c in "?#@\\")
+                    or any(ord(c) <= 32 or ord(c) == 127 for c in self.url)):
                 return "invalid_endpoint"
             if url.path != p.WEBSOCKET_PATH:
                 return "legacy_endpoint_requires_migration"
-        except ValueError:
+        except (TypeError, ValueError):
             return "invalid_endpoint"
         return None
 
 
-class _Blocked(RuntimeError):
-    pass
-
-
-class _Refusal(RuntimeError):
-    def __init__(self, message: p.HandshakeRejected):
-        self.message = message
+class _SameEndpointConnect(connect):
+    def process_redirect(self, exc):
+        # The configured endpoint, HTTP preflight and WebSocket must agree.
+        # Never follow a redirect, even within the same origin.
+        return exc
 
 
 Bootstrap = Callable[["V2STTSession", SessionBinding], Awaitable[None]]
@@ -122,13 +143,13 @@ Bootstrap = Callable[["V2STTSession", SessionBinding], Awaitable[None]]
 class V2STTSession:
     """Bounded socket lifecycle with typed, receive-ordered publication.
 
-    A bootstrap is required: absence blocks after admission and sends no PCM
+    A bootstrap is required: absence stops after admission and sends no PCM
     or user command. The service must complete required configuration via
     bootstrap_command; failed acks must raise. No implicit settings success.
     """
 
     def __init__(self, config: V2TransportConfig | None = None, *, bootstrap: Bootstrap | None = None,
-                 prepare=None, connector=connect, jitter=random.uniform, observability=NULL_INGRESS):
+                 prepare=None, connector=_SameEndpointConnect, jitter=random.uniform, observability=NULL_INGRESS):
         self.config = config or V2TransportConfig()
         self.bootstrap = bootstrap
         # AP070 metadata/profile admission runs on the core loop before Hello.
@@ -139,6 +160,7 @@ class V2STTSession:
         self.client_run_id = CLIENT_RUN_ID
         self.generation = 0
         self.binding: SessionBinding | None = None
+        self.attempted_url: str | None = None
         self.status = TransportStatus(V2TransportState.CLOSED, 0)
         self.on_status: Callable[[TransportStatus], None] | None = None
         self.on_accepted: Callable[[SessionBinding], None] | None = None
@@ -148,12 +170,15 @@ class V2STTSession:
         self.on_lost: Callable[[SessionBinding], None] | None = None
         self.on_protocol_fault: Callable[[SessionBinding], None] | None = None
         self.domain_ready: Callable[[], bool] | None = None
+        self.await_domain_ready: Bootstrap | None = None
+        self.validate_admission: Callable[[p.HelloAccepted], None] | None = None
         self._ws = None
         self._tracker: CommandTracker | None = None
         self._runner: asyncio.Task | None = None
         self._receiver: asyncio.Task | None = None
         self._stop = asyncio.Event()
-        self._silent_failures = 0
+        self._issue = self._latest_issue = None
+        self._reconnect_reason = ""
         self._attempt = 0
         self._desired_suppression = (self.config.suppress_manual, self.config.suppress_wake_word)
         self._closing_activation = None
@@ -172,85 +197,147 @@ class V2STTSession:
             raise ValueError("suppression must be boolean")
         self._desired_suppression = (manual, wake_word)
 
-    def _state(self, state, reason="", delay=None):
-        self.status = TransportStatus(state, self.generation, reason, delay)
+    def _state(self, state, reason="", delay=None, *, retry=RetryActivity.IDLE):
+        self.status = TransportStatus(state, self.generation, reason or (
+            self._issue.code if self._issue else ""), delay, self._issue, retry, self._latest_issue)
+        details = {"state": str(state), "reason": self.status.reason,
+                   "retryDelay": delay, "retry": retry}
+        if self._issue:
+            details["issue"] = self._issue.log_details()
+        if self._latest_issue and self._latest_issue != self._issue:
+            details["latestIssue"] = self._latest_issue.log_details()
         self._observe.system("client.v2.transport_state", generation=self.generation,
-                             details={"state": str(state), "reason": reason, "retryDelay": delay})
+                             details=details)
         if self.on_status:
             self.on_status(self.status)
 
     def _current(self, binding):
         return binding is not None and binding is self.binding and not self._stop.is_set()
 
+    def _record_issue(self, issue):
+        self._latest_issue = issue
+        if (self._issue is None or self._issue.severity != Severity.ERROR
+                or issue.severity == Severity.ERROR):
+            # A close-only refusal on a later attempt confirms the same fault
+            # but may carry less evidence than its preceding refusal frame.
+            if (self._issue and self._issue.code == issue.code and self._issue.check == issue.check
+                    and issue.close_code in (4406, 4409) and self._issue.close_code is None):
+                return
+            self._issue = issue
+
+    def _passed(self, check):
+        changed = False
+        if self._issue and self._issue.check == check:
+            self._issue = None
+            changed = True
+        if self._latest_issue and self._latest_issue.check == check:
+            self._latest_issue = None
+            changed = True
+        return changed
+
+    def confirm_resync(self, generation):
+        if (self.is_ready and generation == self.generation and self._issue
+                and self._issue.check == Check.STREAM):
+            self._passed(Check.STREAM)
+            self._state(V2TransportState.READY)
+
+    def confirm_preflight_metadata(self):
+        if self.status.state == V2TransportState.CONNECTING and self._passed(Check.METADATA):
+            self._state(V2TransportState.CONNECTING, retry=RetryActivity.ATTEMPTING)
+
+    def fail_core(self):
+        self._issue = self._latest_issue = ConnectionIssue(Check.CORE, "core_failure")
+        self._state(V2TransportState.BLOCKED)
+
     async def run(self):
         if self._runner is not None:
             raise RuntimeError("transport already running")
         self._runner = asyncio.current_task()
         self._stop.clear()
+        self._issue = self._latest_issue = None
+        self.attempted_url = None
+        self._attempt = 0
         try:
-            issue = self.config.endpoint_issue
-            if issue:
-                raise _Blocked(issue)
             while not self._stop.is_set():
-                delay, reason = None, "network_lost"
                 try:
                     await self._connection()
-                except _Blocked:
-                    raise
-                except _Refusal as exc:
-                    if exc.message.type == "protocol.incompatible":
-                        raise _Blocked("protocol_incompatible") from None
-                    if exc.message.payload["reason"] != "session_limit_reached":
-                        raise _Blocked("session_configuration_rejected") from None
-                    reason, delay = "session_limit_reached", self._delay(capacity=True)
-                except InvalidStatus as exc:
-                    # Upgrade failures happen before a WebSocket/session exists.
-                    # Publish only the status code, never response bodies/headers.
-                    code = exc.response.status_code
-                    reason = f"http_upgrade_{code}"
-                    if code == 429:
-                        delay = self._delay(capacity=True)
-                    elif code != 408 and not 500 <= code < 600:
-                        raise _Blocked(reason) from None
-                except InvalidHandshake:
-                    raise _Blocked("invalid_websocket_handshake") from None
+                except ConnectionFailure as exc:
+                    failure = exc
+                except _UPGRADE_STATUS_ERRORS as exc:
+                    failure = http_failure(Check.UPGRADE, exc.response.status_code, route=p.WEBSOCKET_PATH)
+                except InvalidMessage as exc:
+                    if isinstance(exc.__cause__, (OSError, EOFError)):
+                        failure = self._temporary(Check.UPGRADE, "network_lost")
+                    else:
+                        failure = ConnectionFailure(ConnectionIssue(Check.UPGRADE, "invalid_websocket_handshake"))
+                except _INVALID_HANDSHAKES:
+                    failure = ConnectionFailure(ConnectionIssue(Check.UPGRADE, "invalid_websocket_handshake"))
+                except _INVALID_PROXIES:
+                    failure = ConnectionFailure(ConnectionIssue(Check.ENDPOINT, "invalid_proxy"), can_retry=False)
                 except InvalidURI:
-                    raise _Blocked("invalid_endpoint") from None
+                    failure = ConnectionFailure(ConnectionIssue(Check.ENDPOINT, "invalid_endpoint",
+                                                                settings_action=True), can_retry=False)
                 except ConnectionClosed as exc:
-                    code = exc.rcvd.code if exc.rcvd is not None else None
-                    if code in (4400, 4406, 4409):
-                        raise _Blocked(f"close_{code}") from None
-                    if code == 4408:
-                        self._silent_failures += 1
-                        if self._silent_failures > 1:
-                            raise _Blocked("repeated_hello_timeout") from None
-                        reason = "hello_timeout"
-                    elif code == 1013:
-                        reason, delay = "capacity_close", self._delay(capacity=True)
-                    elif code == 1011:
-                        reason = "server_restart"
+                    failure = self._closed_failure(exc)
+                except p.HandshakeVersionError as exc:
+                    failure = ConnectionFailure(ConnectionIssue(Check.HELLO, "protocol_incompatible",
+                        server=build_identity(exc.server_version, exc.server_commit, protocol=exc.version),
+                        server_protocols=(exc.version,)))
                 except p.ProtocolError:
-                    raise _Blocked("invalid_server_protocol") from None
+                    failure = ConnectionFailure(ConnectionIssue(
+                        Check.HELLO if self.binding is None else Check.STREAM, "invalid_server_protocol"))
                 except ssl.SSLCertVerificationError:
-                    raise _Blocked("tls_verification_failed") from None
-                except (OSError, TimeoutError, TransportLost):
-                    pass
-                finally:
+                    failure = ConnectionFailure(ConnectionIssue(Check.UPGRADE, "tls_verification_failed"))
+                except TimeoutError:
+                    check = self._current_check()
+                    failure = self._temporary(check, "hello_timeout" if check == Check.HELLO else "connection_timeout")
+                except (OSError, TransportLost):
+                    failure = self._temporary(self._current_check(), "network_lost")
+                else:
+                    failure = self._temporary(Check.STREAM, "network_lost")
+                if self._stop.is_set():
+                    break
+                self._record_issue(failure.issue)
+                delay = self._delay(capacity=failure.capacity) if failure.can_retry else None
+                if not failure.can_retry:
+                    self._state(V2TransportState.BLOCKED)
                     await self._cleanup()
-                if not self._stop.is_set():
-                    delay = self._delay() if delay is None else delay
-                    self._state(V2TransportState.BACKOFF, reason, delay)
-                    try:
-                        await asyncio.wait_for(self._stop.wait(), delay)
-                    except TimeoutError:
-                        pass
-        except _Blocked as exc:
-            self._state(V2TransportState.BLOCKED, str(exc))
+                    return
+                deadline = asyncio.get_running_loop().time() + delay
+                self._state(V2TransportState.BACKOFF, delay=delay, retry=RetryActivity.WAITING)
+                await self._cleanup()
+                try:
+                    await asyncio.wait_for(self._stop.wait(), deadline - asyncio.get_running_loop().time())
+                except TimeoutError:
+                    pass
         finally:
             await self._cleanup()
             if self.status.state != V2TransportState.BLOCKED:
+                self._issue = self._latest_issue = None
                 self._state(V2TransportState.CLOSED)
             self._runner = None
+
+    def _current_check(self):
+        return {
+            V2TransportState.CONNECTING: Check.UPGRADE,
+            V2TransportState.ACCEPTING: Check.HELLO,
+            V2TransportState.CONFIGURING: Check.BOOTSTRAP,
+        }.get(self.status.state, Check.STREAM)
+
+    @staticmethod
+    def _temporary(check, code, *, close_code=None, capacity=False):
+        return ConnectionFailure(ConnectionIssue(check, code, Severity.TEMPORARY, close_code=close_code),
+                                 capacity=capacity)
+
+    def _closed_failure(self, exc):
+        code = exc.rcvd.code if exc.rcvd is not None else 1006
+        refused = {4400: "invalid_hello", 4406: "protocol_incompatible", 4409: "session_rejected"}
+        if code in refused:
+            return ConnectionFailure(ConnectionIssue(Check.HELLO, refused[code], close_code=code))
+        transient = {4408: "hello_timeout", 1013: "capacity_close", 1011: "server_unavailable"}
+        return self._temporary(self._current_check(),
+            transient.get(code, self._reconnect_reason or "network_lost"),
+            close_code=code if code in (1000, 1001, 1006, *transient) else None, capacity=code == 1013)
 
     def _delay(self, *, capacity=False):
         base = min(self.config.backoff_max, self.config.backoff_initial * 2 ** min(self._attempt, 16))
@@ -260,42 +347,60 @@ class V2STTSession:
 
     async def _connection(self):
         self.generation += 1
-        self._state(V2TransportState.CONNECTING)
         c = self.config
+        self._reconnect_reason = ""
+        if c.endpoint_issue:
+            raise ConnectionFailure(ConnectionIssue(Check.ENDPOINT, c.endpoint_issue, settings_action=True),
+                                    can_retry=False)
+        self.attempted_url = c.url
+        self._state(V2TransportState.CONNECTING, retry=RetryActivity.ATTEMPTING)
         if self.prepare is not None:
             try:
                 c = await asyncio.wait_for(self.prepare(self), c.bootstrap_timeout)
-                if not isinstance(c, V2TransportConfig) or c.endpoint_issue:
-                    raise ValueError("invalid prepared transport config")
+            except TimeoutError:
+                raise self._temporary(Check.METADATA, "connection_timeout") from None
             except ValueError:
-                raise _Blocked("settings_preflight_failed") from None
+                raise ConnectionFailure(ConnectionIssue(Check.PROFILE, "profile_repair_required",
+                                                        settings_action=True)) from None
+            if not isinstance(c, V2TransportConfig) or c.endpoint_issue or c.url != self.config.url:
+                raise ConnectionFailure(ConnectionIssue(Check.CORE, "core_failure"), can_retry=False)
+            if self._passed(Check.PROFILE):
+                self._state(V2TransportState.CONNECTING, retry=RetryActivity.ATTEMPTING)
+        try:
+            hello = p.build_hello(clientVersion=c.client_version, clientCommit=c.client_commit,
+                clientRunId=self.client_run_id, manual=c.manual, wakeWord=c.wake_word,
+                wakeWordIds=list(c.wake_word_ids), suppressManual=True, suppressWakeWord=True)
+        except (p.ProtocolError, TypeError):
+            raise ConnectionFailure(ConnectionIssue(Check.PROFILE, "invalid_local_hello",
+                                                    settings_action=True)) from None
         self._ws = await asyncio.wait_for(self._connector(
             c.url, open_timeout=c.connect_timeout, close_timeout=c.close_timeout,
             ping_interval=c.ping_interval, ping_timeout=c.ping_timeout,
             max_size=4 * 1024 * 1024, max_queue=16), c.connect_timeout)
-        self._state(V2TransportState.ACCEPTING)
-        hello = p.build_hello(clientVersion=c.client_version, clientCommit=c.client_commit,
-                              clientRunId=self.client_run_id, manual=c.manual, wakeWord=c.wake_word,
-                              wakeWordIds=list(c.wake_word_ids), suppressManual=True, suppressWakeWord=True)
+        self._passed(Check.UPGRADE)
+        self._state(V2TransportState.ACCEPTING, retry=RetryActivity.ATTEMPTING)
         await asyncio.wait_for(self._ws.send(p.encode_client_message(hello)), c.ack_timeout)
         accepted = p.decode_server_message(await asyncio.wait_for(self._ws.recv(), c.admission_timeout))
         if isinstance(accepted, p.HandshakeRejected):
             if self.on_rejected:
                 self.on_rejected(accepted)
-            raise _Refusal(accepted)
+            raise handshake_refusal(accepted)
         if not isinstance(accepted, p.HelloAccepted):
             raise p.ProtocolError("expected hello.accepted")
+        if self.validate_admission is not None:
+            self.validate_admission(accepted)
         binding = self.binding = SessionBinding(self.generation, accepted)
         self._tracker = CommandTracker(binding.session_id, binding.generation,
                                        ack_timeout=c.ack_timeout, retries=c.command_retries,
                                        max_pending=c.max_pending, on_completion=self._completion)
         self._tracker.observe(accepted.snapshot.stateVersion, accepted.snapshot.settingsRevision)
-        self._state(V2TransportState.CONFIGURING)
+        self._passed(Check.HELLO)
+        self._state(V2TransportState.CONFIGURING, retry=RetryActivity.ATTEMPTING)
         if self.on_accepted:
             self.on_accepted(binding)
         self._receiver = asyncio.create_task(self._receive(binding, self._ws), name="v2-receive")
         if self.bootstrap is None:
-            raise _Blocked("bootstrap_service_required")
+            raise ConnectionFailure(ConnectionIssue(Check.CORE, "bootstrap_service_required"), can_retry=False)
         configuring = asyncio.create_task(self._configure(binding), name="v2-bootstrap")
         try:
             done, _ = await asyncio.wait((configuring, self._receiver), return_when=asyncio.FIRST_COMPLETED)
@@ -305,9 +410,8 @@ class V2STTSession:
             if not self._current(binding):
                 raise TransportLost("transport_lost")
             self._attempt = 0
-            # Admission alone isn't success: only a completed bootstrap separates
-            # hello-timeout episodes and grants a fresh single 4408 retry.
-            self._silent_failures = 0
+            self._passed(Check.BOOTSTRAP)
+            self._passed(Check.STREAM)
             self._state(V2TransportState.READY)
             await self._receiver
         finally:
@@ -327,20 +431,24 @@ class V2STTSession:
                     completion = await self._command(binding, p.CommandType.SUPPRESSION,
                                                      manual=desired[0], wakeWord=desired[1])
                     if not completion.ack.accepted:
-                        if completion.ack.result == p.AckResult.INTERNAL_ERROR:
-                            raise TransportLost("suppression_bootstrap_internal_error")
-                        raise _Blocked("suppression_bootstrap_rejected")
+                        raise self._bootstrap_rejected("suppression_bootstrap_rejected", completion)
                     if desired == self._desired_suppression:
                         return
             await asyncio.wait_for(restore(), self.config.bootstrap_timeout)
+            if self.await_domain_ready is not None:
+                await asyncio.wait_for(self.await_domain_ready(self, binding), self.config.bootstrap_timeout)
         except (CommandTimeout, TimeoutError):
             # An unknown session mutation must not be sent again on this
             # socket. Recycle the entire session, then bootstrap fresh state.
             if self._tracker:
                 self._tracker.close()
-            raise TransportLost("bootstrap_outcome_unknown") from None
+            raise self._temporary(Check.BOOTSTRAP, "bootstrap_outcome_unknown") from None
         except (p.ProtocolError, ValueError):
-            raise _Blocked("bootstrap_configuration_error") from None
+            raise ConnectionFailure(ConnectionIssue(Check.BOOTSTRAP, "bootstrap_configuration_error")) from None
+
+    @staticmethod
+    def _bootstrap_rejected(code, completion):
+        return ConnectionFailure(ConnectionIssue(Check.BOOTSTRAP, code, detail=str(completion.ack.result)))
 
     async def _receive(self, binding, ws):
         while self._current(binding):
@@ -356,6 +464,8 @@ class V2STTSession:
                     raise
                 # An attached mirror degrades and requests an authoritative
                 # snapshot. Never publish malformed payload/guessed identities.
+                self._record_issue(ConnectionIssue(Check.STREAM, "invalid_server_protocol"))
+                self._state(self.status.state, retry=self.status.retry)
                 self.on_protocol_fault(binding)
                 continue
             self.dispatch(message, binding)
@@ -402,15 +512,20 @@ class V2STTSession:
             if kind == p.CommandType.ACTIVATION and self.domain_ready is not None and not self.domain_ready():
                 raise TransportLost("activation mirror is resyncing")
             await ws.send(wire)
-        return await tracker.request(command, guarded_send)
+        # A bootstrap mutation with an unknown outcome requires a new session.
+        retry = self.status.state != V2TransportState.CONFIGURING or kind == p.CommandType.SNAPSHOT_REQUEST
+        return await tracker.request(command, guarded_send, retry=retry)
 
-    async def reconnect(self, binding: SessionBinding, reason: str):
+    async def reconnect(self, binding: SessionBinding, reason: str, *, issue=None):
         """Recycle only the current socket after a mirror loss/timeout finding."""
         if not self._current(binding):
             return
         if self._tracker:
             self._tracker.close()
-        self._state(V2TransportState.BACKOFF, reason)
+        if issue is not None:
+            self._record_issue(issue)
+        self._reconnect_reason = reason
+        self._state(V2TransportState.BACKOFF, reason, retry=RetryActivity.ATTEMPTING)
         await self._close_socket()
 
     async def bootstrap_command(self, binding, kind, *, allow_rejection=False, **fields):
@@ -419,9 +534,9 @@ class V2STTSession:
             raise TransportLost("command is not permitted during bootstrap")
         completion = await self._command(binding, kind, **fields)
         if completion.ack.result == p.AckResult.INTERNAL_ERROR:
-            raise TransportLost("bootstrap_command_internal_error")
+            raise self._bootstrap_rejected("configuration_command_rejected", completion)
         if not completion.ack.accepted and not (allow_rejection and kind == p.CommandType.SETTINGS_PATCH):
-            raise _Blocked("configuration_command_rejected")
+            raise self._bootstrap_rejected("configuration_command_rejected", completion)
         return completion
 
     async def request(self, kind, *, binding: SessionBinding | None = None, **fields):
@@ -445,7 +560,8 @@ class V2STTSession:
             if self._current(current):
                 if self._tracker:
                     self._tracker.close()
-                self._state(V2TransportState.BACKOFF, "command_outcome_unknown")
+                self._reconnect_reason = "command_outcome_unknown"
+                self._state(V2TransportState.BACKOFF, self._reconnect_reason, retry=RetryActivity.ATTEMPTING)
                 await self._close_socket()
             raise
 
@@ -462,7 +578,8 @@ class V2STTSession:
             if self._current(current):
                 if self._tracker:
                     self._tracker.close()
-                self._state(V2TransportState.BACKOFF, "audio_send_failed")
+                self._reconnect_reason = "audio_send_failed"
+                self._state(V2TransportState.BACKOFF, self._reconnect_reason, retry=RetryActivity.ATTEMPTING)
                 await self._close_socket()
             raise
         return self._current(current)
@@ -497,6 +614,10 @@ class V2STTSession:
         runner = self._runner
         if runner and runner is not asyncio.current_task():
             if self.status.state != V2TransportState.STOPPING:
+                self._issue = self._latest_issue = None
                 self._state(V2TransportState.STOPPING)
                 runner.cancel()
             await asyncio.shield(asyncio.gather(runner, return_exceptions=True))
+        elif self.status.state == V2TransportState.BLOCKED:
+            self._issue = self._latest_issue = None
+            self._state(V2TransportState.CLOSED)

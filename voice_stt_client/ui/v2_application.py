@@ -19,7 +19,6 @@ from voice_stt_client.core.settings_metadata import ApplyPolicy
 from voice_stt_client.core.v2_controls import ControlConfig, ControlSlot
 from voice_stt_client.core.version import BUILD_IDENTITY, __commit__, __version__
 from voice_stt_client.core.v2_runtime import runtime_profile, v2_endpoint
-from voice_stt_client.core.v2_transport import V2TransportState
 from .application import DesktopApplication
 from .feedback import V2FeedbackOutput
 from .hotkeys import V2HotkeyManager, fallback_hotkeys
@@ -213,28 +212,14 @@ class V2DesktopApplication(DesktopApplication):
         if overlay_current and view.confirmed_finals:
             self.bridge.request_history(10)
         update_tray = self.tray.update_v2_runtime_view(view)
-        was_blocked = self._overview_view is not None and self._overview_view.transport == V2TransportState.BLOCKED
+        if not update_tray:
+            return
         self._runtime_generation, self._runtime_ready = view.generation, view.ready
         if self._overview_view is None or self._overview_view.scope != view.scope:
             self._overview_feedback = None
         self._overview_view = view
-        self.settings_page.runtime_context_changed(view.endpoint, view.generation, view.session_id)
+        self.settings_page.apply_runtime_view(view)
         self._update_overview()
-        if update_tray and not view.ready:
-            blocked = view.transport == V2TransportState.BLOCKED
-            message = {'connecting': 'Verbindung wird aufgebaut', 'accepting': 'Session wird angenommen',
-                'configuring': 'Einstellungen werden bestätigt', 'blocked': 'Manueller Eingriff erforderlich',
-                'backoff': 'Verbindung unterbrochen', 'closed': 'Nicht verbunden',
-                'stopping': 'Wird beendet'}.get(view.transport, 'Zustand wird synchronisiert')
-            self.tray.status_action.setText(message)
-            self.tray.toggle_action.setEnabled(False)
-            tooltip = [f'RealtimeSTT – {message}']
-            if blocked:
-                tooltip.append('Serververbindung prüfen und im Tray-Menü „Neu verbinden“ → „Server“ wählen.')
-            if view.reason:
-                tooltip.append(view.reason)
-            if blocked or was_blocked or view.reason:
-                self.tray.tray.setToolTip('\n'.join(tooltip))
 
     def _register_startup_hotkeys(self):
         # Preserve configured V2 slots even in wake-only mode. Fallback is
@@ -442,10 +427,13 @@ class V2DesktopApplication(DesktopApplication):
             super()._on_device_mute_changed(muted)
             self.overlay.set_muted(self._muted)
 
-    def _on_fatal_error(self, message):
+    def _on_fatal_error(self, _message):
         if not self._shutting_down:
-            self.overlay.show_core_failure(message)
-            super()._on_fatal_error(message)
+            self.overlay.show_core_failure("Client-Kern ausgefallen")
+            self.tray.set_fatal_icon()
+            self.tray.status_action.setText("Client-Kern ausgefallen")
+            self.tray.toggle_action.setEnabled(False)
+            self.tray.tray.setToolTip("Voice STT Client – Client-Kern ausgefallen")
 
     def clear_diagnostics_history(self):
         manager = self._observability_manager

@@ -8,7 +8,7 @@ Snapshotklärung malformed Events, und `reconnect(binding, reason)` schließt
 kontrolliert ausschließlich die aktuelle Session. Bestehende Aufrufer ohne
 Adapter behalten ihre bisherige Protokollfehlerbehandlung.
 
-Stand 2026-10-12. `voice_stt_client.core.v2_transport.V2STTSession` ist der
+Stand nach AP-FINAL-CONNECTION-R01. `voice_stt_client.core.v2_transport.V2STTSession` ist der
 headless V2-Transport; `stt_session.STTSession` bleibt bis CV2-100 der bisherige
 App-Pfad. Die separate Klasse verhindert einen halben Protokollwechsel im
 fertigen Core. CV2-030/040/050/070 verwenden die hier beschriebenen Interfaces,
@@ -20,10 +20,7 @@ CV2-100 komponiert sie mit App/CoreBridge. Kein früheres V1-Testkriterium entf�
 `wss://stt.voice.marcosudau.com/ws/v2`. Eine explizite URL bleibt unverändert;
 Legacypfade erzeugen vor jedem Socketopen `BLOCKED` mit
 `legacy_endpoint_requires_migration`, ungültige URLs `invalid_endpoint`.
-Kein automatischer Host-/Pfadwechsel, keine Profilschreiboperation.
-Die spätere App muss diesen Status anzeigen und die bewusste Profiländerung
-anbieten. Allgemeine persistierte V1-Konfigurationsmigration bleibt CV2-070.
-Der bisherige Appdefault bleibt bis zur Runtimekomposition an seinem V1-Pfad.
+Die Runtime überträgt die bekannte V1-Route auf /ws/v2 und erhält den Host. Ein expliziter Serverwechsel setzt die V2-Route und eine bestätigte Adresse voraus. Controllereinstellungen bleiben lokal zugänglich, wenn für das Ziel kein ausführbarer Versuch möglich ist.
 
 `CLIENT_RUN_ID` entsteht beim Modulimport genau einmal im Prozess; alle
 Transportinstanzen und Reconnects teilen diese UUIDv4. Jeder Socketopen erhöht
@@ -41,16 +38,15 @@ bricht bei Timeout den darunterliegenden Transport ab. Kein Thread-/Qt-Zugriff.
 
 Reihenfolge:
 
-1. CONNECTING → Socketopen → ACCEPTING → sofortiges Hello, beide Suppressionbits
-   `true`; konfigurierte Trigger und Wakeauswahl kommen aus dem Configobjekt.
+1. CONNECTING → öffentliche V2-Metadaten und Profil prüfen → gleichbleibendes Upgrade-Ziel → ACCEPTING → Hello mit beiden Suppressionbits `true`. Das vollständige Profil bestimmt die Trigger und die Wake-Word-Auswahl.
 2. Validiertes `hello.accepted` → CONFIGURING → `on_accepted(binding)` mit
    initialem Snapshot und getrenntem LogAccess. Der Empfänger läuft anschließend.
 3. Injiziertes `bootstrap(session, binding)` meldet Audioavailability und
    erforderliche Settings über `bootstrap_command`. Zulässig sind nur
    `audio_availability.set`, `session_settings.patch`, `session.snapshot.request`.
-   Fehlende Implementierung oder ein fehlgeschlagener Ack blockiert.
+   Eine fehlende Implementierung beendet den Runner mit Core-Diagnose. Eine konkrete Ablehnung führt zu einem Retry mit neuer Sitzung.
 4. Transport bestätigt zuletzt die gewünschte Suppressionmaske per Command.
-   Erst danach READY. Bis dahin kein Nutzercommand und kein PCM.
+   Der angeschlossene Mirror bestätigt anschließend den vollständigen Snapshot. Erst danach erreicht die Runtime READY und gibt Nutzercommands und PCM frei.
 
 Das Bootstrapinterface ist eine explizite Grenze, keine behauptete fertige
 Settings-/Audiointegration. CV2-040/070 liefern tatsächliche Services; ein
@@ -82,8 +78,7 @@ Der Commandtracker hält Session, Generation, ID, einmal serialisiertes JSON
 und Future. Höchstens 16 angenommene Aufrufer einschließlich Domainwaitern;
 weitere werden mit `CommandCapacity` abgelehnt. Gleiche Commandtypen serialisieren
 ihre Mutationen, verschiedene Domains dürfen gleichzeitig Pending haben.
-Pro Ackwartezeit 5 s, maximal ein Retry mit exakt denselben gespeicherten
-JSONbytes. Kein Retry nach beantwortetem Ablehnungsack. Timeout/Cancellation/
+Pro Ackwartezeit 5 s. Reguläre Commands und Bootstrap-Lesecommands erlauben maximal einen Retry mit denselben JSONbytes. Eine Bootstrap-Mutation wird je logischem Auftrag einmal gesendet. Timeout/Cancellation/
 Sendverlust invalidieren den Socket vor neuer Mutation; ein unbekanntes Ergebnis
 kann bereits wirksam sein. Neue Session übernimmt keine Pending-/Commandqueue.
 
@@ -104,28 +99,42 @@ Capture-/Sendadapter ist CV2-040. Fehler/Timeout sperren die Verbindung.
 Keine ready/start/stop/Domainping-Nachrichten. WebSocketbibliothek übernimmt
 Ping/Pong (20 s Interval/Timeout); lange Finalinferenz hat keinen lokalen Timer.
 
-4400/4406/4409-Konfiguration blockieren. 4408 erlaubt genau einen neuen Versuch;
-wiederholte Stille ohne erfolgreiches READY dazwischen blockiert. Der
-4408-Episodenzähler wird erst nach vollständigem Bootstrap zurückgesetzt,
-nicht bereits bei Admission. `session_limit_reached` bzw. 1013: mindestens 10 s
-mit Jitter; 1011/Netzverlust: exponentiell .5–30 s, ±30% Jitter, Deckel 30 s.
-Nach erfolgreichem Bootstrap wird der Backoff zurückgesetzt. Connect 15 s,
-Admission 30 s, Bootstrap 30 s, Close 3 s sind konfigurierbare lokale Bounds.
-Keine automatische Activation, Ergebnisnachladung oder Finalinjektion.
+`TransportStatus` veröffentlicht Phase, klassifizierte Ursache, letzte Evidenz,
+Retry-Aktivität und Backoff. `RuntimeView` fügt Scope und betriebliche Bereitschaft
+hinzu. Tray, Overlay, Übersicht und Einstellungen verwenden diese Publikation.
+Ein konkreter Fehler bleibt bei allgemeinen Folgefehlern bis zur Bestätigung
+des betroffenen Prüfschritts, neuer konkreter Evidenz oder Zielkorrektur rot.
 
-HTTP-Upgradeablehnungen werden vor Sessionbindung eingeordnet: 408 und 5xx
-verwenden den normalen begrenzten Backoff; 429 verwendet mindestens 10 s.
-Andere Statuscodes (einschließlich 401/403 und Endpoint-/Protokollfehlern)
-blockieren als `http_upgrade_<code>`, ohne identische Wiederholungsschleife.
-Ein anderweitig ungültiger WebSocket-Handshake blockiert als
-`invalid_websocket_handshake`, eine von der Bibliothek abgelehnte URI als
-`invalid_endpoint`. Nur die feste Fehlerklasse bzw. der HTTP-Status wird
-veröffentlicht; Responseheader, Bodies und Exceptiontexte bleiben außerhalb
-der Status-/Diagnosecallbacks. Es wird kein Admin-Key an `/ws/v2` gesendet.
+| Evidenz | Anzeige und Verhalten |
+| --- | --- |
+| DNS, TCP, Timeout, 1006, wiederholtes 4408 | Gelb mit fortlaufendem Backoff |
+| 408, 429, 5xx, 1011, 1013, Sitzungslimit | Gelb mit Backoff. Bei 429, 1013 und Sitzungslimit mindestens 10 s |
+| `protocol.incompatible`, 4406 oder explizit abweichende Version in V2-Metadaten | Rot mit Backoff und gemeldeten Versionen |
+| 404/405 an erforderlicher Route, unerwartete Antwort | Rot mit Backoff. Versionsangabe nur mit separater Evidenz |
+| 4400, 4409, ungültiger Handshake/Frame/Metadaten, konkrete Bootstrap-Ablehnung | Rot mit Backoff |
+| 401/403, TLS-Zertifikatsprüfung, Weiterleitung | Rot mit sicherem Backoff |
+| Ungültiges Profil oder lokales Ziel | Rot. Profilprüfung kann nach Korrektur fortfahren. Nicht ausführbare Ziele warten auf Korrektur |
+| Fataler Core-Fehler, bewusster Stopp | Letzterer endet ohne Fehler. Beide beenden den Retry |
 
-Bestehender `ClientEventEmitter` erhält nur State-/Result-/Guard-/IDdiagnose;
-keine Tokens, Texte, PCM oder vollständigen Wireobjekte. Loggingfehler bleiben
-isoliert. Logtransport und Credentialpersistenz werden hier nicht angelegt.
+`protocol.incompatible` und `session.rejected` gehören zur Vor-Session-Phase.
+Die Diagnose publiziert ausschließlich geprüfte Versionen, Identität und
+allowlist-basierte Reason-/Error-Codes und Felder. Das optionale `/api/v2/info`
+ergänzt die weiterhin erforderliche Validierung von Settings-Schema,
+Server-Settings und Wake-Katalog. Probe und Preflight teilen HTTP-Klassifikation
+und Metadatenprüfung. Der Client folgt bei V2-GETs und Upgrades keiner Weiterleitung.
+
+Der exponentielle Backoff bleibt bei .5–30 s mit ±30 % Jitter und wird
+bei bestätigter Bereitschaft zurückgesetzt. Connect 15 s, Admission 30 s,
+Bootstrap 30 s und Close 3 s sind konfigurierbare Bounds. Der explizite
+Serverwechsel hat seine eigene Deadline und Rollback. Ein Retry verwendet
+eine neue Session, wenn die Wirkung einer Bootstrap-Mutation unklar ist.
+Der laufende Mirror kann eine fehlerhafte Nachricht nach Admission wie bisher
+per Snapshot klären.
+
+Observability erfasst die strukturierten Fehlerdaten im bestehenden
+`client.v2.transport_state`-Ereignis. Rohdaten, Secrets und Session-Token bleiben
+außerhalb dieser Diagnose. Der konfigurierte, versuchte und letztlich bestätigte
+Endpoint werden in der Übersicht getrennt ausgewiesen.
 
 ## Reproduktion des frühen Serverchecks
 
@@ -143,17 +152,3 @@ Controller/Ledger/Replay/Projektionen. Gepinnte `GateAwareRecorder` und
 ersetzt noch offene Audio-/Settingsservices. Tempdatenroot, Port 0, begrenzte
 Readiness und Cleanup. Die finale Prozess-/Qt-/Hardwarequalifikation bleibt
 CV2-100/IV2-010/020.
-
-## AP-IV2-020 – Recoverykorrektur
-
-Die frühere Aussage, jeder fehlgeschlagene Bootstrap-Ack blockiere dauerhaft,
-wird präzisiert: Fehlende Implementierung und dauerhafte Konfigurationsablehnung
-blockieren. `internal_error`, fehlender Bestätigungssnapshot und Bootstrap-/Acktimeout
-schließen die alte Session; nach Backoff folgt ein vollständiger neuer Bootstrap.
-Unklare Mutationen werden nicht auf die neue Session übertragen.
-
-Temporäre Metadaten-GET-Ausfälle (Netz/Timeout, 408/429/5xx, auch HTML-/leere
-Fehlerantworten) und Preflightdeadline verwenden die bestehende Backoffschleife.
-Ungültige Erfolgsdaten, Profile und permanente HTTP-/Protokollfehler blockieren
-weiterhin; Zertifikatsverifikation wird explizit als permanenter Fehler ausgewiesen.
-Späte Command-/Audio-Sendefehler wirken nur auf ihr weiterhin aktuelles Binding.

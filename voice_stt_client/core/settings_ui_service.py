@@ -50,7 +50,7 @@ def apply_context(generation, session_id, view):
 
 @dataclass(frozen=True)
 class SettingsUIView:
-    origin: str
+    origin: str | None
     context: ApplyContext
     profile: Mapping
     schema: Mapping
@@ -60,7 +60,7 @@ class SettingsUIView:
     catalog: object
     admin_verified: bool
     credential_saved: bool
-    credential_target: str
+    credential_target: str | None
     metadata_error: str | None
     connected_triggers: Mapping
     connected_wake_ids: tuple[str, ...]
@@ -142,7 +142,8 @@ class SettingsUISession:
             freeze(self.settings.schema), self.settings.report(), freeze(self.settings.server_requested),
             freeze(self.settings.server_effective), self.settings.catalog,
             self._key is not None and self._verified_generation == generation,
-            self._credential_saved, credential_target(self.origin), self.settings.last_metadata_error,
+            self._credential_saved, credential_target(self.origin) if self.origin else None,
+            self.settings.last_metadata_error,
             freeze(view.trigger.get("configured", {}) if ready else {}),
             tuple(view.effective_settings.get("wakeWord.selection", ())) if ready else (),
             ready, self.controls.pause_view, self._models_view(generation))
@@ -165,6 +166,8 @@ class SettingsUISession:
 
     async def load_credential(self):
         self._guard()
+        if self.origin is None:
+            raise SettingsError("invalid_http_origin")
         generation = self.settings.session.generation
         epoch = self._admin_epoch
         key = await asyncio.to_thread(self.store.read, self.origin)
@@ -202,6 +205,8 @@ class SettingsUISession:
 
     async def delete_credential(self):
         self._guard()
+        if self.origin is None:
+            raise SettingsError("invalid_http_origin")
         generation = self.settings.session.generation
         self._key = None
         self._verified_generation = None

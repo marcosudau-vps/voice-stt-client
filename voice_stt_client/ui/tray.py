@@ -198,7 +198,13 @@ class TrayController(QObject):
         self.tray.hide()
 
     def update_v2_runtime_view(self, view) -> bool:
-        return self._v2_icon.apply_runtime_view(view)
+        from .connection_presentation import connection_indicator, connection_tooltip
+        current = self._v2_icon.apply_runtime_view(view)
+        if current and (not view.ready or view.connection_error):
+            self.status_action.setText(connection_indicator(view).title)
+            self.toggle_action.setEnabled(False)
+            self.tray.setToolTip(connection_tooltip(view))
+        return current
 
     def dispose_v2_icon(self) -> None:
         self._v2_icon.dispose()

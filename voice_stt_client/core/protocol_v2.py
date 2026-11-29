@@ -21,6 +21,10 @@ from uuid import UUID, uuid4
 
 
 PROTOCOL_VERSION = 2
+
+
+def valid_protocol_version(value):
+    return type(value) is int and 0 < value <= 2**31 - 1
 WEBSOCKET_PATH = "/ws/v2"
 MAX_METADATA_BYTES = 65536
 DEFAULT_MAX_AUDIO_PACKET_BYTES = 524288
@@ -97,6 +101,12 @@ class ApplyPolicy(StrEnum):
 
 class ProtocolError(ValueError):
     """Invalid wire shape. Messages never include supplied field values."""
+
+
+class HandshakeVersionError(ProtocolError):
+    def __init__(self, version, server_version, server_commit):
+        super().__init__("unsupported protocolVersion during Hello")
+        self.version, self.server_version, self.server_commit = version, server_version, server_commit
 
 
 def new_id() -> str:
@@ -347,7 +357,7 @@ def build_hello(*, clientVersion: str, clientCommit: str, clientRunId: str,
                 manual: bool, wakeWord: bool, wakeWordIds: list[str],
                 suppressManual: bool, suppressWakeWord: bool) -> Hello:
     return parse_client_message({
-        "type": "hello", "supportedProtocolVersions": [2],
+        "type": "hello", "supportedProtocolVersions": [PROTOCOL_VERSION],
         "clientVersion": clientVersion, "clientCommit": clientCommit,
         "clientRunId": clientRunId,
         "requestedSession": {"trigger": {"manual": manual, "wakeWord": wakeWord},
@@ -570,6 +580,10 @@ def decode_server_message(frame: str | Mapping[str, Any]) -> WireMessage | None:
     if event_type == "session.snapshot":
         return parse_snapshot(data)
     if event_type == "hello.accepted":
+        version = data.get("protocolVersion")
+        if valid_protocol_version(version) and version != PROTOCOL_VERSION:
+            raise HandshakeVersionError(version, _field(data, "serverVersion", "text"),
+                                        _field(data, "serverCommit", "str"))
         _identity(data)
         session = _field(data, "sessionId", "uuid")
         snapshot = parse_snapshot(_field(data, "snapshot", "object"), embedded=True)
@@ -585,7 +599,7 @@ def decode_server_message(frame: str | Mapping[str, Any]) -> WireMessage | None:
             _field(data, key, "str")
         _field(data, "serverVersion", "text")
         versions = _field(data, "supportedProtocolVersions", "list")
-        if not versions or any(type(version) is not int for version in versions):
+        if not 0 < len(versions) <= 32 or not all(map(valid_protocol_version, versions)):
             raise ProtocolError("invalid supportedProtocolVersions")
         if "sessionId" in data:
             raise ProtocolError("refusal cannot identify an admitted session")
