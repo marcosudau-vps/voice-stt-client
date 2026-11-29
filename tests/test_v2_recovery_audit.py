@@ -216,7 +216,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
                     await http.request(method, '/api/v2/settings/server')
                 self.assertEqual(opener.return_value.open.call_count, 1)
 
-    async def test_certificate_verification_failure_is_permanent_in_http_and_websocket(self):
+    async def test_certificate_verification_failure_remains_concrete_during_safe_retry(self):
         http = SettingsHTTP('wss://example.test/ws/v2')
         with self.subTest(boundary='HTTP'), patch('voice_stt_client.core.settings_service.build_opener') as opener:
             opener.return_value.open.side_effect = URLError(ssl.SSLCertVerificationError('untrusted'))
@@ -227,12 +227,24 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             attempts.append(1)
             raise ssl.SSLCertVerificationError('untrusted')
         s = V2STTSession(V2TransportConfig(backoff_initial=.01), connector=connector)
+        statuses = []
+        s.on_status = statuses.append
         runner = asyncio.create_task(s.run())
         self.addAsyncCleanup(s.stop)
-        await until(lambda: runner.done() or len(attempts) >= 2)
+        def backoffs():
+            return [status for status in statuses if status.state == 'backoff']
+        await until(lambda: runner.done() or len(backoffs()) >= 2)
+        self.assertFalse(runner.done())
+        self.assertGreaterEqual(len(attempts), 2)
+        for status in backoffs():
+            self.assertEqual((status.issue.code, status.issue.severity, status.retry),
+                             ('tls_verification_failed', 'error', 'waiting'))
+            self.assertGreater(status.retry_delay, 0)
+            self.assertNotIn('untrusted', repr(status))
+        self.assertIsNone(s.binding)
+        await s.stop()
         self.assertTrue(runner.done())
-        self.assertEqual(attempts, [1])
-        self.assertEqual(s.status.reason, 'tls_verification_failed')
+        self.assertIsNone(s.status.issue)
 
     async def test_cancelled_native_probe_failure_is_reaped_before_device_recovery(self):
         s = V2STTSession()
