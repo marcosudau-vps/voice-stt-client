@@ -1,9 +1,9 @@
 ## AP-FINAL-EVENT-R01 · Ereignisverarbeitung
 
-Auf dem Lieferbranch sind EV-01 bis EV-04 mit gezielten Decoder-, Mirror-,
-Runtime- und Qt-Regressionen umgesetzt. Ausgang ist `f65f27266dd38266bf8c95bffaa7de26ad01539d`.
-Arbeitsakte und Auslieferung liegen im Zustell-Workspace unter
-`arbeitsdateien/04_event_correction`.
+Status **READY_FOR_REVIEW**. EV-01 bis EV-04 sind auf dem Lieferbranch
+qualifiziert. Der Build `2.0.0-dev-e4a1308` stammt vom sauberen Produktcommit
+`e4a1308319bf13cfd8a002bedebdb616a1cf67a6`.
+[Qualifikation und Übergabe](docs/qualification/ap-final-event-r01.md).
 
 ## AP-FINAL-CONNECTION-R01 · Verbindungsdiagnose und Self-Healing
 

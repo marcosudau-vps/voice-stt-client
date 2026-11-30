@@ -1,8 +1,9 @@
 ## AP-FINAL-EVENT-R01 · Ereignisverarbeitung
 
-Die Ereigniskorrektur wird auf `work/v2-final-delivery` qualifiziert. Die
-Arbeitsakte `arbeitsdateien/04_event_correction` neben dem Checkout enthält
-den Auftrag, die reproduzierbaren Sequenzen und die Buildzuordnung.
+Status **READY_FOR_REVIEW** auf `work/v2-final-delivery`. Onedir, Windows-Setup,
+Portable-EXE, Wheel und sdist gehören zu `2.0.0-dev-e4a1308`.
+Die [Qualifikation](docs/qualification/ap-final-event-r01.md) verweist auf die
+Arbeitsakte `arbeitsdateien/04_event_correction` neben dem Checkout.
 
 ## AP-FINAL-CONNECTION-R01 · Verbindungsdiagnose und Self-Healing
 
