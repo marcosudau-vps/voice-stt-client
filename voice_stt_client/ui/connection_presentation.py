@@ -55,6 +55,10 @@ PHASES = {
 }
 
 DETAILS = {
+    "http_unavailable": "Server nicht erreichbar",
+    "http_timeout": "Zeitlimit für die HTTP-Anfrage erreicht",
+    "http_worker_busy": "Verbindungsprüfung ist ausgelastet",
+    "http_tls_verification_failed": "TLS-Zertifikatsprüfung fehlgeschlagen",
     "no_common_protocol_version": "Keine gemeinsame Protokollversion",
     "invalid_requested_session": "Angeforderte Sitzungseinstellungen sind ungültig",
     "session_limit_reached": "Der Server hat keine weitere Sitzung frei",

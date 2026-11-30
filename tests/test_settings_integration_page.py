@@ -246,7 +246,8 @@ class StructureTests(PageCase):
         self.host.probe_result = ServerProbeResult(False, "unreachable", error="http_unavailable")
         results = []
         self.assertTrue(self.session.run_element_action("connection.target", "test",
-                                                        {"value": self.state("connection.target").display},
+                                                        {**self.state("connection.target").display,
+                                                         "url": "wss://untrusted.invalid/ws/v2"},
                                                         results.append))
         self.pump(lambda: results)
         self.assertFalse(results[0].ok)

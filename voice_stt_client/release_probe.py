@@ -124,7 +124,10 @@ def desktop_probe(url, qt, packaged_config):
 def composed_gui_probe(qt, config):
     from dataclasses import replace
     from PySide6.QtCore import QSettings, QTimer, Qt
-    from PySide6.QtWidgets import QTabBar, QToolButton
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QLineEdit, QPushButton, QTabBar, QToolButton
+    from dynamic_settings import __version__ as settings_widget_version
+    from dynamic_settings.widgets import ServerConnectionEditor
     from types import SimpleNamespace
     from voice_stt_client.core.activation_mirror import (
         ActivationMirror, ActivationView, FinalResult, InputView, MirrorState, SegmentView,
@@ -134,6 +137,7 @@ def composed_gui_probe(qt, config):
     from voice_stt_client.core.observability.query.service import LogQueryService
     from voice_stt_client.core.v2_controls import ControlConfig
     from voice_stt_client.core.v2_runtime import RuntimeView
+    from voice_stt_client.core.v2_server_switch import ServerProbeResult
     from voice_stt_client.ui.main_window import MainPage, PAGE_LABELS
     from voice_stt_client.ui.overview_page import BuildInformationDialog
     from voice_stt_client.ui.settings_v2.editors import EventSoundsEditor, LefxRulesEditor
@@ -144,6 +148,12 @@ def composed_gui_probe(qt, config):
         def __init__(self, snapshot):
             super().__init__(snapshot)
             self.apply_status = "applied"
+            self.connection_probes = []
+
+        def test_server_candidate(self, base_url, route, *, done=None):
+            self.connection_probes.append((base_url, route))
+            QTimer.singleShot(0, self, lambda: done(ServerProbeResult(True, "ready")))
+            return True
 
         def apply_runtime_config(self, candidate, *, settings_correlation_id=None, done=None):
             status = self.apply_status
@@ -284,6 +294,22 @@ def composed_gui_probe(qt, config):
             tabs_count = len(page.catalog.tree.root.children)
             require(tabs_count == 9, "Settings tab inventory is incomplete.")
 
+            page.navigate_to("connection.target")
+            wait(lambda: page.findChild(ServerConnectionEditor) is not None)
+            editor = page.findChild(ServerConnectionEditor)
+            address = editor.findChild(QLineEdit)
+            button = next(item for item in editor.findChildren(QPushButton) if item.text() == "Testen")
+            original_address, original_url = address.text(), desktop.config.server.url
+            address.selectAll()
+            QTest.keyClicks(address, "wss://probe.example.test:8443")
+            QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+            wait(lambda: "Server erreichbar und kompatibel" in editor._result.text())
+            require(bridge.connection_probes == [("wss://probe.example.test:8443", "/ws/v2")]
+                    and desktop.config.server.url == original_url,
+                    "The packaged Test button did not make an isolated candidate probe.")
+            address.selectAll()
+            QTest.keyClicks(address, original_address)
+
             page.navigate_to("feedback.event_sounds")
             wait(lambda: page.findChild(EventSoundsEditor) is not None)
             page.navigate_to("feedback.led_rules")
@@ -330,7 +356,8 @@ def composed_gui_probe(qt, config):
                         lefxEntries=len(catalogue.entries()), lefxTargets=len(targets),
                         localApply=True, applyFailure=True, diagnostics=True, closeReopen=True, embeddedLogs=True,
                         overlayVisible=True, overlayTranscript=True, sharedTrayMenu=True, icon=True,
-                        watchdogRefresh=True, idleTerminal=True, contradictoryTerminalSilent=True)
+                        watchdogRefresh=True, idleTerminal=True, contradictoryTerminalSilent=True,
+                        connectionTestButton=True, dynamicSettingsWidgetVersion=settings_widget_version)
         finally:
             desktop.shutdown()
             qt.processEvents()

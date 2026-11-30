@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from dynamic_settings import ActionResult, AdapterDescription, KeyMeta, WriteStatus
 from dynamic_settings.widgets import ConnectionInputError, compose_url
 
+from voice_stt_client.core.protocol_v2 import WEBSOCKET_PATH
 from voice_stt_client.core.settings_integration.coordinator import OutcomeUnclear
 from voice_stt_client.core.settings_integration.outcomes import message
 
@@ -63,14 +64,17 @@ UNCLEAR_SWITCH = {"rollback_failed", "cancelled", "outcome_unknown"}
 
 def candidate_url(value: Any) -> tuple[str, str]:
     """(base_url, route) from the editor value, or ValueError (no request)."""
-    if not isinstance(value, dict) or set(value) != {"address", "endpoint"}:
-        raise ValueError("connection value")
+    if (not isinstance(value, dict) or set(value) != {"address", "endpoint"}
+            or not all(isinstance(part, str) for part in value.values())):
+        raise ValueError("Bitte eine gültige Serveradresse und einen Endpunkt eingeben.")
+    if value["endpoint"] != WEBSOCKET_PATH:
+        raise ValueError(f"Dieser Client unterstützt nur den Endpunkt {WEBSOCKET_PATH}.")
     try:
         url = compose_url(value["address"], value["endpoint"], schemes=SCHEMES, default_scheme="wss")
     except ConnectionInputError as error:
         raise ValueError(str(error)) from None
     parts = urlsplit(url)
-    return f"{parts.scheme}://{parts.netloc}", parts.path or "/ws/v2"
+    return f"{parts.scheme}://{parts.netloc}", parts.path
 
 
 class ConnectionAdapter(PageAdapter):
@@ -98,8 +102,14 @@ class ConnectionAdapter(PageAdapter):
     def invoke(self, action, params):
         if action not in ("test", "apply"):
             return super().invoke(action, params)
+        # The editor's Test action carries the candidate directly. Its URL
+        # caption is redundant. Explicit Apply carries the submitted value.
+        value = params.get("value")
+        if action == "test":
+            value = ({key: params[key] for key in ("address", "endpoint")}
+                     if set(params) == {"address", "endpoint", "url"} else None)
         try:
-            base, route = candidate_url(params.get("value"))
+            base, route = candidate_url(value)
         except ValueError as error:
             return ActionResult(False, str(error) or "Ungültige Serveradresse.")
         with self.lock:

@@ -164,19 +164,83 @@ class AppHostTests(AppHostCase):
 
     def test_probe_then_explicit_switch_rebuilds_the_lease_on_the_new_origin(self):
         from tests.test_v2_server_switch import ORIGIN_A, ORIGIN_B, URL_B
+        from dynamic_settings.widgets import ServerConnectionEditor
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QComboBox, QLineEdit, QPushButton
+        from voice_stt_client.core.config import AppConfig
+
         self.assertEqual(self.page.lease.view.origin, ORIGIN_A)
+        self.assertTrue(self.page.navigate_to("connection.target"))
+        self.pump(lambda: self.page.findChild(ServerConnectionEditor) is not None)
+        editor = self.page.findChild(ServerConnectionEditor)
+        address = editor.findChild(QLineEdit)
+        endpoint = editor.findChild(QComboBox)
+        test = next(button for button in editor.findChildren(QPushButton) if button.text() == "Testen")
+        apply = next(button for button in editor.findChildren(QPushButton) if button.text().startswith("Übernehmen"))
+
+        def edit(text):
+            address.selectAll()
+            QTest.keyClicks(address, text)
+
+        original = self.desktop.config.server.url
+        generation = self.runtime.session.generation
+        edit("https://unsupported.test")
+        self.assertFalse(test.isEnabled())
+        edit("wss://unreachable.voice-stt.test")
+        QTest.mouseClick(test, Qt.MouseButton.LeftButton)
+        self.pump(lambda: not editor._busy, timeout=8)
+        self.assertIn("Server nicht erreichbar", editor._result.text())
+        self.assertEqual(endpoint.currentData(), "/ws/v2")
         target = {"address": "wss://b.voice-stt.test:8443", "endpoint": "/ws/v2"}
-        self.session.edit("connection.target", target)
-        probe = []
-        self.assertTrue(self.session.run_element_action("connection.target", "test", {"value": target}, probe.append))
-        self.pump(lambda: probe, timeout=15)
-        self.assertTrue(probe[0].ok, probe[0].message)
-        self.assertEqual(self.desktop.config.server.url, "wss://stt.voice.marcosudau.com/ws/v2")
-        self.assertTrue(self.session.submit_explicit("connection.target"))
+        edit(target["address"])
+        QTest.mouseClick(test, Qt.MouseButton.LeftButton)
+        self.pump(lambda: "Server erreichbar und kompatibel" in editor._result.text(), timeout=8)
+        self.assertEqual(self.desktop.config.server.url, original)
+        self.assertEqual(self.runtime.session.generation, generation)
+        self.assertFalse(self.path().exists())
+        QTest.mouseClick(apply, Qt.MouseButton.LeftButton)
         self.pump(lambda: self.desktop.config.server.url == URL_B, timeout=20)
         self.pump(lambda: self.page.lease.view is not None and self.page.lease.view.origin == ORIGIN_B, timeout=20)
         self.pump(lambda: self.session.state("connection.target").status is self.Status.CLEAN, timeout=10)
         self.assertEqual(self.session.state("connection.target").display, target)
+        self.assertEqual(AppConfig.load(self.path()).server.url, URL_B)
+
+    def test_connection_editor_marks_a_delayed_result_and_presents_real_diagnoses(self):
+        from dynamic_settings.widgets import ServerConnectionEditor
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QLineEdit, QPushButton
+        from voice_stt_client.core.settings_service import SettingsError
+
+        self.page.navigate_to("connection.target")
+        self.pump(lambda: self.page.findChild(ServerConnectionEditor) is not None)
+        editor = self.page.findChild(ServerConnectionEditor)
+        address = editor.findChild(QLineEdit)
+        test = next(button for button in editor.findChildren(QPushButton) if button.text() == "Testen")
+
+        def edit(text):
+            address.selectAll()
+            QTest.keyClicks(address, text)
+
+        edit("wss://b.voice-stt.test:8443")
+        self.world.b.http.delay = 0.3
+        QTest.mouseClick(test, Qt.MouseButton.LeftButton)
+        edit("wss://different.voice-stt.test")
+        self.pump(lambda: not editor._busy)
+        self.assertIn("Ergebnis gilt für vorherige Eingabe", editor._result.text())
+        self.world.b.http.delay = 0
+        edit("wss://b.voice-stt.test:8443")
+        with patch.object(self.world.b.http, "request", side_effect=SettingsError("http_tls_verification_failed")):
+            QTest.mouseClick(test, Qt.MouseButton.LeftButton)
+            self.pump(lambda: not editor._busy)
+            self.assertIn("Serverzertifikat ungültig", editor._result.text())
+        self.world.b.http.info["protocolVersion"] = 1
+        QTest.mouseClick(test, Qt.MouseButton.LeftButton)
+        self.pump(lambda: not editor._busy)
+        self.assertIn("Protokoll inkompatibel", editor._result.text())
+        self.assertEqual(address.text(), "wss://b.voice-stt.test:8443")
+        self.assertTrue(self.desktop._runtime_ready)
 
     def test_settings_lease_is_bound_to_the_real_runtime(self):
         view = self.page.lease.view
