@@ -130,6 +130,7 @@ def composed_gui_probe(qt, config):
         ActivationMirror, ActivationView, FinalResult, InputView, MirrorState, SegmentView,
     )
     from voice_stt_client.core.controller import CommandResult
+    from voice_stt_client.core.feedback_reducer import FeedbackEngine
     from voice_stt_client.core.observability.query.service import LogQueryService
     from voice_stt_client.core.v2_controls import ControlConfig
     from voice_stt_client.core.v2_runtime import RuntimeView
@@ -177,9 +178,11 @@ def composed_gui_probe(qt, config):
             raise RuntimeError(description)
 
     guard = SimpleNamespace(release=lambda: None)
+    led_calls, sounds = [], []
     leds = SimpleNamespace(
         verify_targets=lambda _: None, watch_device_mute=lambda: None,
-        unavailable_seconds=lambda: 0.0, shutdown=lambda: True)
+        unavailable_seconds=lambda: 0.0, shutdown=lambda: True,
+        submit=lambda calls, **_: led_calls.extend(calls))
     manager = SimpleNamespace(
         query_service=LogQueryService(), health_snapshot=lambda: None, clear_history=lambda: 3)
     with tempfile.TemporaryDirectory(prefix="cv2-release-gui-") as folder:
@@ -212,6 +215,50 @@ def composed_gui_probe(qt, config):
                     and any(entry.action_id == 'tray.settings' for entry in overlay.menu_entries
                             if hasattr(entry, 'action_id')),
                     'The dynamic tray icon or shared action is missing.')
+
+            # Exercise the packaged decoder, mirror and queued desktop output
+            # using complete wire fixtures and isolated sound/LEFX sinks.
+            desktop.output.sound = SimpleNamespace(play=sounds.append)
+            fixture_path = resources.files('voice_stt_client').joinpath('resources', 'protocol-v2-client-fixtures.json')
+            fixtures = json.loads(fixture_path.read_text(encoding='utf-8'))
+            template = fixtures['snapshot']
+            initial = p.parse_snapshot(dict(template, audioAvailable=True))
+            reducer, engine = ActivationMirror(), FeedbackEngine(config.feedback_mappings)
+            reducer.begin(2, initial, time.monotonic())
+            event_templates = {event['type']: event for event in fixtures['events']}
+            T = p.EventType
+
+            def publish(kind, **fields):
+                seq = reducer.last_event_seq + 1
+                message = p.decode_server_message(dict(event_templates[kind], eventId=p.new_id(),
+                    eventSeq=seq, stateVersion=seq, sessionId=initial.sessionId, **fields))
+                reduced = reducer.consume(2, message, time.monotonic())
+                bridge.snapshot_changed.emit(replace(view, generation=2, session_id=initial.sessionId,
+                    mirror=reduced.view, publication=seq, confirmed_finals=reduced.finals))
+                for decision in engine.handle_reduction(reduced):
+                    bridge.feedback_decision_received.emit(decision)
+                qt.processEvents()
+
+            publish(T.ACTIVATION_STARTED)
+            fixture_activation = event_templates[T.ACTIVATION_STARTED]['activationId']
+            publish(T.PHASE_CHANGED, activationId=fixture_activation,
+                    previousPhase='waiting_first_speech', inputPhase='segment_active',
+                    deadlineAtUnixMs=100000, remainingMs=10000)
+            publish(T.RECORDING_STARTED)
+            publish(T.WATCHDOG_WARNING, deadlineAtUnixMs=100000, remainingMs=3000)
+            publish(T.PHASE_CHANGED, activationId=fixture_activation,
+                    previousPhase='segment_active', inputPhase='segment_active',
+                    deadlineAtUnixMs=160000, remainingMs=63000)
+            countdown = [call.config['duration_ms'] for call in led_calls if call.verb.value == 'set_overlay']
+            require(countdown == [3000, 1] and desktop.overlay._snapshot.watchdog is None,
+                    'The watchdog did not release its packaged LED effect on refresh.')
+            publish(T.INPUT_CLOSED, reason='finished')
+            publish(T.COMPLETED, text='V2 packaging probe')
+            publish(T.FAILED, reason='synthetic contradictory terminal')
+            require(desktop.overlay._hint == 'Transkription abgeschlossen'
+                    and [sound.cue.value for sound in sounds].count('complete') == 1
+                    and not any(sound.cue.value == 'error' for sound in sounds),
+                    'The packaged desktop lost the idle terminal or announced a contradictory terminal.')
 
             desktop.show_main_window()
             require(not page._started and desktop.overview_page.isVisible(), "Overview started a settings lease.")
@@ -282,7 +329,8 @@ def composed_gui_probe(qt, config):
             return dict(mainTabs=list(PAGE_LABELS.values()), settingsTabs=tabs_count, settingsVisible=True,
                         lefxEntries=len(catalogue.entries()), lefxTargets=len(targets),
                         localApply=True, applyFailure=True, diagnostics=True, closeReopen=True, embeddedLogs=True,
-                        overlayVisible=True, overlayTranscript=True, sharedTrayMenu=True, icon=True)
+                        overlayVisible=True, overlayTranscript=True, sharedTrayMenu=True, icon=True,
+                        watchdogRefresh=True, idleTerminal=True, contradictoryTerminalSilent=True)
         finally:
             desktop.shutdown()
             qt.processEvents()

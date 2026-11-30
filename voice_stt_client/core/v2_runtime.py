@@ -112,6 +112,7 @@ class RuntimeView:
     configured_endpoint: str | None = None
     attempted_endpoint: str | None = None
     confirmed_endpoint: str | None = None
+    microphone_unavailable: bool = False
 
     @property
     def connection_issue(self) -> ConnectionIssue | None:
@@ -199,7 +200,8 @@ class V2Runtime:
         # Result consumer is attached first. Every emitted final is reserved
         # before the corresponding feedback decision reaches Qt.
         self.mirror.on_reduction = self._chain(self.mirror.on_reduction, self._reduction)
-        self.feedback = FeedbackEngine(config.feedback_mappings)
+        self.feedback = FeedbackEngine(config.feedback_mappings, runtime_view=self.get_snapshot)
+        self.media.on_audio_availability = self._refresh_feedback
         self.feedback_port = V2FeedbackConnection(self.mirror, self.feedback,
             observability=observability)
         self.feedback_port.on_decision = self._decision
@@ -257,7 +259,8 @@ class V2Runtime:
             self._restore_pending is not None, connection=self.session.status,
             configured_endpoint=display_endpoint(self.config.server.url, configured=True),
             attempted_endpoint=display_endpoint(self.session.attempted_url),
-            confirmed_endpoint=endpoint if ready else None)
+            confirmed_endpoint=endpoint if ready else None,
+            microphone_unavailable=self.media.device_unavailable)
 
     def _settings_report(self, _report):
         self._publish()
@@ -307,17 +310,16 @@ class V2Runtime:
         if status.state == V2TransportState.READY and self.session.binding is not None:
             self._read_session_metadata()
         self._publish()
-        if self.feedback._v2_view is not None:
-            self._decision(self.feedback.update_v2_issues(tuple(sorted(self._issues))))
+        self._refresh_feedback()
         if self.on_transport_change:
             self.on_transport_change(status)
 
     def _decision(self, decision):
-        if decision and decision.snapshot and not self.is_ready and decision.snapshot.availability == 'ready':
-            decision = replace(decision, snapshot=replace(decision.snapshot,
-                availability=self.session.status.state.value, manual_available=False))
         if self.on_feedback_decision:
             self.on_feedback_decision(decision)
+
+    def _refresh_feedback(self):
+        self.feedback_port.refresh_runtime()
 
     def _log_context(self, context):
         self._decision(self.feedback.update_connection(context.event_state,
@@ -476,7 +478,11 @@ class V2Runtime:
         return await self._control(lambda: self.controls.control('cancel'))
 
     def set_microphone_muted(self, muted):
-        return self.media.set_hardware_muted(muted)
+        changed = muted != self.media.hardware_muted
+        result = self.media.set_hardware_muted(muted)
+        if result and changed:
+            self._refresh_feedback()
+        return result
 
     def report_local_feedback(self, event_type, details=None):
         name = getattr(event_type, 'value', event_type)
@@ -1010,6 +1016,7 @@ class V2Runtime:
         await asyncio.shield(self._shutdown_task)
 
     async def _cleanup(self):
+        self._refresh_feedback()
         self.feedback_port.close()
         self.results.close()
         if self._model_task is not None:

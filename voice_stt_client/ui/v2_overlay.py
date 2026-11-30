@@ -55,6 +55,7 @@ class V2Overlay(QObject):
         self._publication = 0
         self._retired_scope = None
         self._fatal = self._hint = ''
+        self._hint_message = None
         self._muted = False
         self._operational = self._recovery_pending = self._confirming = False
         self.widget = create_overlay(OverlayConfig.from_mapping(config.appearance),
@@ -120,6 +121,7 @@ class V2Overlay(QObject):
         self._muted = muted
         if muted:
             self._reset_recovery()
+            self._reset_hint()
         self.menu.refresh()
         self._render()
 
@@ -147,9 +149,10 @@ class V2Overlay(QObject):
         self._view = view
         if changed_scope or manual:
             self._snapshot = None
-            self._hint_timer.stop()
-            self._hint = ''
+            self._reset_hint()
             self.widget.exit_interaction()
+        elif self._hint_message and not self._hint_current(self._hint_message):
+            self._reset_hint()
         if switched:
             self._text.finish()
             if self.widget.open_reason() == 'auto':
@@ -174,6 +177,7 @@ class V2Overlay(QObject):
         if (self._disposed or self._fatal or view is None or view.scope is None
                 or not view.ready or view.connection_error
                 or (snapshot.generation, snapshot.session_id) != (view.generation, view.session_id)
+                or snapshot.event_seq < view.mirror.last_event_seq
                 or self._snapshot is not None and snapshot.revision < self._snapshot.revision):
             return False
         self._snapshot = snapshot
@@ -181,16 +185,35 @@ class V2Overlay(QObject):
         return True
 
     def show_feedback(self, message):
-        if self._disposed or self._fatal:
+        if self._disposed or self._fatal or not self._hint_current(message):
             return
+        self._hint_message = message
         self._hint = message.text
         self._hint_timer.start(message.duration_ms)
         self._render()
 
     def _clear_hint(self):
+        self._reset_hint()
+        self._render()
+
+    def _reset_hint(self):
         self._hint_timer.stop()
         self._hint = ''
-        self._render()
+        self._hint_message = None
+
+    def _hint_current(self, message):
+        view = self._view
+        if (view is None or not view.ready or view.connection_error or view.closing
+                or self._is_muted(view) or not view.mirror.audio_available):
+            return False
+        current = view.mirror.input
+        if message.terminal:
+            return current.activation_id == message.activation_id or current.phase == InputPhase.IDLE
+        if message.watchdog is not None:
+            active = view.mirror.activations.get(current.activation_id)
+            return bool(active and current.activation_id == message.activation_id
+                        and active.watchdog == message.watchdog)
+        return True
 
     def _is_muted(self, view):
         return self._muted or (view is not None and view.microphone_muted)

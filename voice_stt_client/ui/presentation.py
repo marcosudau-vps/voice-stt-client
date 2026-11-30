@@ -20,6 +20,7 @@ from voice_stt_client.core.event_models import (
     FeedbackImpulse,
 )
 from voice_stt_client.core.feedback_mapping import AppActionId
+from voice_stt_client.core.activation_mirror import Deadline
 from voice_stt_client.core.feedback_reducer import FeedbackDecision
 from voice_stt_client.core.stt_session import SessionState
 from voice_stt_client.core.v2_feedback import FeedbackSnapshot
@@ -51,6 +52,9 @@ class FeedbackPresentation:
     color: IndicatorColor
     text: str
     duration_ms: int = 1000
+    activation_id: str | None = None
+    terminal: bool = False
+    watchdog: Deadline | None = None
 
 
 @dataclass(frozen=True)
@@ -314,16 +318,22 @@ def presentation_for_feedback_decision(
         if decision.persistent:
             return None
         # Late A terminals cannot replace B's recording/follow-up feedback.
-        if (decision.event and decision.event.event_type in {
+        kind = decision.event.event_type if decision.event else None
+        terminal = kind in {
             CanonicalEventType.SERVER_TRANSCRIPTION_COMPLETED, CanonicalEventType.SERVER_TRANSCRIPTION_DISCARDED,
             CanonicalEventType.SERVER_TRANSCRIPTION_CANCELLED, CanonicalEventType.SERVER_TRANSCRIPTION_FAILED}
-            and decision.snapshot.activation_id != decision.event.details.get('activationId')):
-            return None
+        aid = decision.event.details.get('activationId') if decision.event else None
+        if terminal:
+            snapshot = decision.snapshot
+            if (snapshot.availability != 'ready' or not snapshot.terminal_app_ready or not snapshot.audio_available
+                    or snapshot.activation_id != aid and snapshot.phase != p.InputPhase.IDLE):
+                return None
+        watchdog = decision.snapshot.watchdog if kind == CanonicalEventType.CLIENT_DICTATION_TIMEOUT_WARNING else None
         mapped = presentation_for_mapped_action(decision.rule.app.action, operating_mode='hotkey')
         text = ('Diktat bereit' if decision.event and decision.event.event_type == CanonicalEventType.SERVER_ACTIVATION_STARTED
                 else 'Daueraufnahme endet bald' if decision.event and decision.event.event_type == CanonicalEventType.CLIENT_DICTATION_TIMEOUT_WARNING
                 else mapped.status_text)
-        return FeedbackPresentation(mapped.color, text, mapped.duration_ms or 1000)
+        return FeedbackPresentation(mapped.color, text, mapped.duration_ms or 1000, aid, terminal, watchdog)
     mapped = presentation_for_mapped_action(
         decision.rule.app.action,
         operating_mode=operating_mode,

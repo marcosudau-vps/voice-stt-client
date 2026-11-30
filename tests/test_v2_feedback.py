@@ -1,6 +1,7 @@
 """AP090 phase parity, origin guards, bounded feedback and actual Qt outputs."""
 from copy import deepcopy
 from dataclasses import replace, FrozenInstanceError
+from itertools import product
 import os
 from pathlib import Path
 import subprocess
@@ -150,11 +151,14 @@ class DomainFeedback(unittest.TestCase):
 
     def test_watchdog_repeated_new_event_ids_emit_one_warning(self):
         self.start()
+        self.send(p.EventType.PHASE_CHANGED, inputPhase='segment_active',
+                  deadlineAtUnixMs=900000, remainingMs=60000)
         first=self.send(p.EventType.WATCHDOG_WARNING,remainingMs=30000,deadlineAtUnixMs=900000)
         again=self.send(p.EventType.WATCHDOG_WARNING,remainingMs=29000,deadlineAtUnixMs=900000)
         self.assertEqual(len(first),2)
         self.assertEqual(len(again),1)
         self.assertEqual(first[1].rule.led[0].config['duration_ms'],30000)
+        self.assertEqual(again[0].snapshot.watchdog, first[0].snapshot.watchdog)
 
     def test_relative_countdown_does_not_mutate_mirror_or_issue_commands(self):
         self.start()
@@ -175,11 +179,94 @@ class DomainFeedback(unittest.TestCase):
     def test_watchdog_countdown_ends_with_foreground_recording_phase(self):
         self.start()
         self.phase('segment_active')
-        self.send(p.EventType.WATCHDOG_WARNING)
+        self.send(p.EventType.WATCHDOG_WARNING, deadlineAtUnixMs=100000, remainingMs=3000)
         self.assertIsNotNone(self.last[0].snapshot.watchdog)
         self.phase('followup_wait')
         self.assertIsNone(self.last[0].snapshot.watchdog)
         self.assertEqual(self.last[0].snapshot.remaining_ms(11),9000)
+
+    def test_watchdog_scope_requires_the_current_timer_and_recording(self):
+        T = p.EventType
+        self.start()
+        self.phase('segment_active')
+        self.send(T.RECORDING_STARTED)
+        warn = dict(segmentId=S, segmentSequence=1, deadlineAtUnixMs=100001, remainingMs=3000)
+        self.assertEqual(len(self.send(T.WATCHDOG_WARNING, **warn)), 2)
+        self.assertEqual(len(self.send(T.WATCHDOG_WARNING, segmentId=None, segmentSequence=None,
+                                       deadlineAtUnixMs=100000, remainingMs=2600)), 1)
+        refresh = self.send(T.PHASE_CHANGED, previousPhase='segment_active', inputPhase='segment_active',
+                            deadlineAtUnixMs=160000, remainingMs=63000)[0].snapshot
+        self.assertIsNone(refresh.watchdog)
+        self.assertEqual(refresh.remaining_ms(10), 63000)
+        self.assertEqual(len(self.send(T.WATCHDOG_WARNING, **warn)), 1)
+        warn['deadlineAtUnixMs'] = 160000
+        self.assertEqual(len(self.send(T.WATCHDOG_WARNING, **warn)), 2)
+        self.assertIsNone(self.send(T.RECORDING_ENDED)[0].snapshot.watchdog)
+        self.assertEqual(len(self.send(T.WATCHDOG_WARNING, deadlineAtUnixMs=160000, remainingMs=3000)), 1)
+        self.phase('followup_wait')
+        self.phase('segment_active')
+        s2 = p.new_id()
+        value = self.send(T.RECORDING_STARTED, sid=s2, segment_sequence=2)[0].snapshot
+        self.assertEqual(value.remaining_ms(10), 10000)
+        warn['deadlineAtUnixMs'] = 100000
+        self.assertEqual(len(self.send(T.WATCHDOG_WARNING, **warn)), 1)
+        warn.update(segmentId=s2, segmentSequence=2)
+        self.assertEqual(len(self.send(T.WATCHDOG_WARNING, **warn)), 2)
+        self.send(T.INPUT_CLOSED, acceptedSegmentCount=2)
+        self.start(B, sequence=2)
+        self.phase('segment_active', B)
+        self.assertEqual(len(self.send(T.WATCHDOG_WARNING, **warn)), 1)
+        self.assertIsNone(self.m.view.activations[A].watchdog)
+
+    def test_watchdog_snapshot_continuity_and_gap_do_not_replay_expired_warning(self):
+        T = p.EventType
+        self.start()
+        self.phase('segment_active')
+        self.send(T.RECORDING_STARTED)
+        warn = dict(deadlineAtUnixMs=100000, remainingMs=3000)
+        first = self.send(T.WATCHDOG_WARNING, **warn)[0].snapshot
+        advancing = self.m.consume(1, snapshot(self.seq, self.seq, active=A, phase='segment_active'), 11)
+        self.assertEqual(self.engine.handle_reduction(advancing)[0].snapshot.watchdog, first.watchdog)
+        self.seq += 1
+        buffered = self.send(T.WATCHDOG_WARNING, **warn)
+        self.assertEqual(len(buffered), 1)
+        stable = self.m.consume(1, snapshot(self.seq, self.seq, active=A, phase='segment_active'), 12)
+        self.assertEqual(self.engine.handle_reduction(stable)[0].snapshot.watchdog, first.watchdog)
+        updated = snapshot(self.seq, self.seq+1, active=A, phase='segment_active').to_mapping()
+        updated['input'].update(deadlineAtUnixMs=160000, remainingMs=63000)
+        changed = self.m.consume(1, p.parse_snapshot(updated), 12)
+        self.assertIsNone(self.engine.handle_reduction(changed)[0].snapshot.watchdog)
+        self.assertEqual(len(self.send(T.WATCHDOG_WARNING, **warn)), 1)
+        self.assertEqual(len(self.send(T.WATCHDOG_WARNING, deadlineAtUnixMs=160000, remainingMs=3000)), 2)
+        self.assertEqual(self.last[0].snapshot.remaining_ms(99), 0)
+        self.assertEqual(self.m.tick(1, 99).effects, ())
+        self.assertIsNone(self.engine.handle_reduction(self.m.disconnect(1))[0].snapshot.watchdog)
+
+    def test_only_first_terminal_for_each_scope_has_feedback_evidence(self):
+        T = p.EventType
+        segment_types = (T.COMPLETED, T.DISCARDED, T.FAILED)
+        activation_types = (T.ACTIVATION_COMPLETED, T.ACTIVATION_CANCELLED, T.ACTIVATION_FAILED)
+        for types in (segment_types, activation_types):
+            for first, later in product(types, repeat=2):
+                with self.subTest(first=first, later=later):
+                    self.setUp()
+                    self.start()
+                    self.send(T.INTERIM, text='interim')
+                    fields = {'text':'first synthetic final'} if first == T.COMPLETED else {}
+                    initial = self.send(first, **fields)
+                    first_reduction = self.reduction
+                    self.assertEqual(len(first_reduction.accepted_terminals), 1)
+                    self.assertEqual(len(initial), 1 if first == T.ACTIVATION_COMPLETED else 2)
+                    raw = first_reduction.events[-1]
+                    self.assertFalse(self.m.consume(1, raw, 10).events)
+                    late = self.send(later, **({'text':'different synthetic final'} if later == T.COMPLETED else {}))
+                    self.assertEqual(len(late), 1)
+                    self.assertEqual(self.reduction.events[0].type, later)
+                    self.assertEqual(self.reduction.view.last_event_seq, self.seq)
+                    self.assertFalse(self.reduction.accepted_terminals)
+                    self.assertFalse(self.reduction.finals)
+                    self.assertEqual(self.reduction.view.segments, first_reduction.view.segments)
+                    self.assertEqual(self.reduction.view.activations, first_reduction.view.activations)
 
     def test_resync_incomplete_device_and_log_have_distinct_diagnostics(self):
         self.start()
@@ -477,6 +564,87 @@ class QtOutput(unittest.TestCase):
         self.port.apply(value)
         self.port.apply(old)
         self.assertEqual(self.port._identity[0],2)
+
+    def test_active_watchdog_effects_are_cleared_without_touching_other_led_lanes(self):
+        T = p.EventType
+        d = self.domain
+        self.apply(d.start())
+        self.apply(d.phase('segment_active'))
+        self.apply(d.send(T.RECORDING_STARTED))
+        self.leds.clear()
+        self.sounds.clear()
+        warning = d.send(T.WATCHDOG_WARNING, segmentId=S, segmentSequence=1,
+                         deadlineAtUnixMs=100000, remainingMs=3000)
+        self.apply(warning)
+        self.apply(warning)
+        self.assertEqual([(effect.cue.value, effect.action) for effect in self.sounds], [('timeout_tick', 'play')])
+        self.assertEqual([call.config['duration_ms'] for calls, _ in self.leds for call in calls], [3000])
+        same = d.m.consume(1, snapshot(d.seq, d.seq, active=A, phase='segment_active'), 10)
+        self.apply(d.engine.handle_reduction(same))
+        self.assertEqual(len(self.leds), 1)
+        self.apply(d.send(T.PHASE_CHANGED, previousPhase='segment_active', inputPhase='segment_active',
+                          deadlineAtUnixMs=160000, remainingMs=63000))
+        self.assertEqual([(effect.cue.value, effect.action) for effect in self.sounds],
+                         [('timeout_tick', 'play'), ('timeout_tick', 'stop')])
+        self.assertEqual([(call.verb, call.config['duration_ms']) for calls, _ in self.leds for call in calls],
+                         [(LedVerb.SET_OVERLAY, 3000), (LedVerb.SET_OVERLAY, 1)])
+        self.apply(d.send(T.WATCHDOG_WARNING, deadlineAtUnixMs=160000, remainingMs=3000))
+        unrelated = replace(d.last[1], event=replace(d.last[1].event, event_type=C.CLIENT_ACTION_BLOCKED,
+                                                    correlation_id='unrelated-overlay'))
+        self.apply([unrelated])
+        self.port.close()
+        self.assertEqual([call.config['duration_ms'] for calls, _ in self.leds for call in calls],
+                         [3000, 1, 3000, 3000])
+
+    def test_persistent_led_uses_runtime_scope_and_distinct_custom_rules(self):
+        from tests.test_v2_main_window import demo_runtime
+        from voice_stt_client.core.v2_connection_diagnosis import ConnectionCheck, ConnectionIssue
+        from voice_stt_client.core.v2_transport import TransportStatus, V2TransportState
+
+        config = FeedbackMappingConfig.from_mapping({'schema_version': 2, 'events': {
+            'client.transport.disconnected': {'led': {'set_state': 'custom_network'}},
+            'client.microphone.lost': {'led': {'set_state': 'custom_mic'}},
+            'server.input.idle': {'led': {'set_state': 'custom_ready'}},
+        }})
+        d = self.domain
+        view = demo_runtime(audio=False)
+        view = replace(view, session_id=None, generation=0, transport='connecting', ready=False,
+                       mirror=ActivationMirror().view)
+        engine = FeedbackEngine(config, runtime_view=lambda: view)
+
+        def output():
+            decision = engine.refresh_runtime()
+            self.apply([decision, decision])
+            return decision
+
+        output()
+        session = d.m.session_id
+        view = replace(demo_runtime(audio=False, session=session),
+                       mirror=replace(d.m.view, audio_available=False))
+        old = output()
+        view = replace(view, microphone_unavailable=True)
+        output()
+        view = replace(view, mirror=replace(view.mirror, state=MirrorState.RESYNCING), ready=False)
+        output()
+        issue = ConnectionIssue(ConnectionCheck.HELLO, 'session_rejected')
+        red = TransportStatus(V2TransportState.BACKOFF, 1, issue=issue)
+        view = replace(view, transport='backoff', session_id=None, connection=red)
+        output()
+        self.apply([old])
+        view = replace(demo_runtime(generation=2, audio=False, session=p.new_id()), microphone_unavailable=True)
+        output()
+        view = replace(view, microphone_unavailable=False, mirror=replace(view.mirror, audio_available=True))
+        output()
+        view = replace(view, microphone_muted=True)
+        output()
+        output()
+        view = replace(view, microphone_muted=False)
+        output()
+        self.assertEqual([call.target for calls, _ in self.leds for call in calls], [
+            'custom_network', 'custom_mic', 'custom_network', 'custom_mic',
+            'custom_ready', 'custom_mic', 'custom_ready',
+        ])
+        self.assertFalse(self.sounds)
 
     def test_countdown_clock_drift_never_finishes_or_hides_preview(self):
         d=self.domain

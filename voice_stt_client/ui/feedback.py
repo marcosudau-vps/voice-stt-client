@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Optional
 from collections import OrderedDict
@@ -11,7 +13,8 @@ from PySide6.QtCore import QObject, QUrl, Signal, Slot, Qt
 from PySide6.QtMultimedia import QSoundEffect
 
 from voice_stt_client.core.config import FeedbackConfig
-from voice_stt_client.core.feedback_mapping import SoundCueId, SoundEffect as MappedSoundEffect
+from voice_stt_client.core.event_models import CanonicalEventType
+from voice_stt_client.core.feedback_mapping import LedVerb, SoundCueId, SoundEffect as MappedSoundEffect
 from voice_stt_client.core.feedback_sound_editing import (
     SoundPathError,
     package_resource_root,
@@ -195,6 +198,10 @@ class V2FeedbackOutput(QObject):
         self._revision = -1
         self._reported = set()
         self._seen_impulses = OrderedDict()
+        self._persistent_revision = None
+        self._warning = None
+        self._warning_sound = None
+        self._warning_overlay = None
         self._closed = False
         self.decision_received.connect(self.apply, Qt.ConnectionType.QueuedConnection)
 
@@ -217,12 +224,24 @@ class V2FeedbackOutput(QObject):
             return
         identity = (snapshot.generation, snapshot.session_id)
         if self._identity is not None:
-            if snapshot.generation < self._identity[0] or (
-                snapshot.generation == self._identity[0] and identity != self._identity):
+            if snapshot.generation < self._identity[0]:
                 return
-            if identity == self._identity and snapshot.revision < self._revision:
-                return
+            if snapshot.generation == self._identity[0]:
+                if snapshot.revision < self._revision:
+                    return
+                if identity != self._identity and (
+                    snapshot.revision == self._revision
+                    or snapshot.session_id is not None and self._identity[1] is not None
+                ):
+                    return
         self._identity, self._revision = identity, snapshot.revision
+        if decision.persistent:
+            publication = identity, snapshot.revision
+            if publication == self._persistent_revision:
+                return
+            self._persistent_revision = publication
+        if self._warning is not None and self._warning != (identity, snapshot.watchdog):
+            self._clear_warning()
         if not decision.persistent and decision.event is not None:
             key = (identity, decision.event.correlation_id or decision.event.event_id)
             if key in self._seen_impulses:
@@ -230,21 +249,55 @@ class V2FeedbackOutput(QObject):
             self._seen_impulses[key] = None
             while len(self._seen_impulses) > 2048:
                 self._seen_impulses.popitem(last=False)
-        self._call('tray_failed', lambda: self.tray.update_feedback_decision(decision))
+        warning = (decision.event is not None and snapshot.watchdog is not None and
+                   decision.event.event_type == CanonicalEventType.CLIENT_DICTATION_TIMEOUT_WARNING)
+        if warning:
+            self._warning = (identity, snapshot.watchdog)
         def update_overlay():
             if self.overlay.apply_feedback_snapshot(snapshot) is not False:
                 message = presentation_for_feedback_decision(decision, operating_mode='hotkey')
                 if message is not None:
                     self.overlay.show_feedback(message)
-        self._call('overlay_failed', update_overlay)
+        if snapshot.session_id is not None:
+            self._call('tray_failed', lambda: self.tray.update_feedback_decision(decision))
+            self._call('overlay_failed', update_overlay)
         if decision.rule.sound is not None:
-            self._call('sound_failed', lambda: self.sound.play(decision.rule.sound))
+            effect = decision.rule.sound
+            def sound():
+                if self.sound.play(effect) is not False:
+                    if self._warning_sound is not None and effect.cue == self._warning_sound.cue:
+                        self._warning_sound = None
+                    if warning and effect.action == 'play':
+                        self._warning_sound = effect
+            self._call('sound_failed', sound)
         if decision.rule.led:
-            self._call('led_unavailable', lambda: self.led.submit(decision.rule.led, live=not decision.persistent))
+            def led():
+                if self.led.submit(decision.rule.led, live=not decision.persistent) is False:
+                    return
+                overlay = next((call for call in reversed(decision.rule.led) if call.verb == LedVerb.SET_OVERLAY), None)
+                if overlay is not None:
+                    self._warning_overlay = None
+                    if warning:
+                        # LEFX has one timed-overlay slot. Replacing it leaves
+                        # persistent state and the independent event lane intact.
+                        replacement = decision.watchdog_clear_led or (overlay,)
+                        calls = tuple(replace(call, config=dict(call.config, duration_ms=1)) for call in replacement)
+                        self._warning_overlay = (time.monotonic() + overlay.config['duration_ms'] / 1000, calls)
+            self._call('led_unavailable', led)
+
+    def _clear_warning(self):
+        self._warning = None
+        sound, self._warning_sound = self._warning_sound, None
+        overlay, self._warning_overlay = self._warning_overlay, None
+        if sound is not None:
+            self._call('sound_failed', lambda: self.sound.play(replace(sound, action='stop')))
+        if overlay is not None and time.monotonic() < overlay[0]:
+            self._call('led_unavailable', lambda: self.led.submit(overlay[1], live=True))
 
     def close(self):
         """Invalidate already queued decisions before owner shutdown."""
         self._closed = True
+        self._clear_warning()
 
 
 __all__.append('V2FeedbackOutput')

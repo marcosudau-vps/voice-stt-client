@@ -24,7 +24,7 @@ class SegmentPreview:
 @dataclass(frozen=True)
 class FeedbackSnapshot:
     generation: int
-    session_id: str
+    session_id: str | None
     revision: int
     phase: p.InputPhase
     activation_id: str | None
@@ -40,6 +40,8 @@ class FeedbackSnapshot:
     previews: tuple[SegmentPreview, ...] = field(repr=False)
     deadline: Deadline | None = None
     watchdog: Deadline | None = None
+    event_seq: int = 0
+    terminal_app_ready: bool = True
 
     def remaining_ms(self, now: float) -> int | None:
         deadline = self.watchdog or self.deadline
@@ -86,6 +88,7 @@ def project_feedback(view: MirrorView, revision: int, *, log_state: EventConnect
         view.incomplete, tuple(dict.fromkeys(diagnostics)), previews, view.input.deadline,
         active.watchdog if active and view.input.phase == p.InputPhase.SEGMENT_ACTIVE
         and active.status not in ("completed", "cancelled", "failed") else None,
+        view.last_event_seq,
     )
 
 
@@ -125,6 +128,10 @@ class V2FeedbackConnection:
             except Exception:
                 # A downstream UI/adapter cannot fail the receiver/audio path.
                 self.engine.adapter_failures += 1
+
+    def refresh_runtime(self):
+        if not self._closed:
+            self._publish(self.engine.refresh_runtime())
 
     def close(self):
         self._closed = True

@@ -1,3 +1,9 @@
+## AP-FINAL-EVENT-R01 · Ereignisverarbeitung
+
+Die Ereigniskorrektur wird auf `work/v2-final-delivery` qualifiziert. Die
+Arbeitsakte `arbeitsdateien/04_event_correction` neben dem Checkout enthält
+den Auftrag, die reproduzierbaren Sequenzen und die Buildzuordnung.
+
 ## AP-FINAL-CONNECTION-R01 · Verbindungsdiagnose und Self-Healing
 
 Die Zustandsautorität liegt in `V2STTSession` und `RuntimeView`. Konkrete Ursachen

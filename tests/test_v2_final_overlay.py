@@ -75,6 +75,83 @@ class OverlayCompositionTests(QtTestCase):
             bridge.feedback_decision_received.emit(decision_for(view, view.publication))
         self.application.processEvents()
 
+    def test_idle_terminals_reach_the_production_overlay_once_at_status_priority(self):
+        from tests.test_v2_feedback import DomainFeedback
+        from voice_stt_client.core import protocol_v2 as p
+        from voice_stt_client.core.v2_connection_diagnosis import ConnectionCheck, ConnectionIssue
+        from voice_stt_client.core.v2_transport import TransportStatus, V2TransportState
+
+        T = p.EventType
+        d = DomainFeedback()
+        d.setUp()
+        desktop, bridge, _ = self.make_desktop()
+        widget = desktop.overlay.widget
+        real_show = desktop.overlay.show_feedback
+
+        def emit(decisions, **state):
+            view = replace(demo_runtime(session=d.m.session_id), mirror=d.m.view, **state)
+            bridge.snapshot_changed.emit(view)
+            for decision in decisions:
+                bridge.feedback_decision_received.emit(decision)
+            self.application.processEvents()
+
+        def close_input(aid, sequence):
+            d.start(aid, sequence=sequence)
+            d.send(T.RECORDING_STARTED, aid=aid, sid=p.new_id(), segment_sequence=sequence)
+            emit(d.send(T.INPUT_CLOSED, aid=aid, acceptedSegmentCount=1))
+            return next(s.segment_id for s in d.m.view.segments.values() if s.activation_id == aid)
+
+        with patch.object(desktop.overlay, 'show_feedback', wraps=real_show) as shown:
+            for sequence, (kind, expected) in enumerate((
+                (T.COMPLETED, 'Transkription abgeschlossen'),
+                (T.DISCARDED, 'Wartet auf Hotkey'),
+                (T.FAILED, 'Aktion fehlgeschlagen'),
+                (T.ACTIVATION_CANCELLED, 'Wartet auf Hotkey'),
+                (T.ACTIVATION_FAILED, 'Aktion fehlgeschlagen'),
+            ), 1):
+                with self.subTest(kind=kind):
+                    aid = p.new_id()
+                    sid = close_input(aid, sequence)
+                    fields = {'text': 'synthetic'} if kind == T.COMPLETED else {}
+                    decisions = d.send(kind, aid=aid, sid=sid, segment_sequence=sequence, **fields)
+                    emit(decisions[:1])
+                    before = widget._circle._appearance
+                    count = shown.call_count
+                    emit(decisions[1:])
+                    self.assertEqual(replace(widget._circle._appearance, tooltip=''), replace(before, tooltip=''))
+                    self.assertIn(expected, widget._circle.toolTip())
+                    emit(decisions)
+                    self.assertEqual(shown.call_count, count + 1)
+                    desktop.overlay._clear_hint()
+
+        aid = p.new_id()
+        sid = close_input(aid, 6)
+        new = p.new_id()
+        emit(d.start(new, sequence=7))
+        old = d.send(T.COMPLETED, aid=aid, sid=sid, segment_sequence=6, text='synthetic old')
+        emit(old)
+        self.assertNotIn('Transkription abgeschlossen', widget._circle.toolTip())
+        emit(d.send(T.INPUT_CLOSED, aid=new, acceptedSegmentCount=0))
+        emit(old)
+        self.assertNotIn('Transkription abgeschlossen', widget._circle.toolTip())
+        for sequence, blocked in enumerate((
+            {'microphone_muted': True},
+            {'ready': False, 'transport': 'backoff'},
+            {'ready': False, 'transport': 'backoff', 'connection': TransportStatus(
+                V2TransportState.BACKOFF, 1, issue=ConnectionIssue(ConnectionCheck.HELLO, 'session_rejected'))},
+        ), 8):
+            aid = p.new_id()
+            sid = close_input(aid, sequence)
+            emit(d.send(T.COMPLETED, aid=aid, sid=sid, segment_sequence=sequence, text='synthetic blocked'),
+                 **blocked)
+            self.assertNotIn('Transkription abgeschlossen', widget._circle.toolTip())
+
+        aid = p.new_id()
+        sid = close_input(aid, 11)
+        decisions = d.send(T.COMPLETED, aid=aid, sid=sid, segment_sequence=11, text='synthetic no app')
+        emit([decisions[0], replace(decisions[1], rule=replace(decisions[1].rule, app=None))])
+        self.assertNotIn('Transkription abgeschlossen', widget._circle.toolTip())
+
     def test_appearance_priority_and_recovery_edges(self):
         desktop, bridge, _ = self.make_desktop()
         widget = desktop.overlay.widget

@@ -1,3 +1,10 @@
+## AP-FINAL-EVENT-R01 · Ereignisverarbeitung
+
+Auf dem Lieferbranch sind EV-01 bis EV-04 mit gezielten Decoder-, Mirror-,
+Runtime- und Qt-Regressionen umgesetzt. Ausgang ist `f65f27266dd38266bf8c95bffaa7de26ad01539d`.
+Arbeitsakte und Auslieferung liegen im Zustell-Workspace unter
+`arbeitsdateien/04_event_correction`.
+
 ## AP-FINAL-CONNECTION-R01 · Verbindungsdiagnose und Self-Healing
 
 Die Zustandsautorität liegt in `V2STTSession` und `RuntimeView`. Konkrete Ursachen

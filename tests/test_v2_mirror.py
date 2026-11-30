@@ -56,8 +56,14 @@ class Mirror(unittest.TestCase):
         for kind in p.EventType:
             with self.subTest(kind=kind):
                 m = ActivationMirror()
-                m.begin(1, snapshot(active=A, phase='waiting_first_speech'), 10)
-                result = m.consume(1, msg(kind, 1, **({'catalogRevision':2} if kind == p.EventType.WAKE_AVAILABILITY else {})), 10)
+                phase = 'segment_active' if kind == p.EventType.WATCHDOG_WARNING else 'waiting_first_speech'
+                m.begin(1, snapshot(active=A, phase=phase), 10)
+                fields = {}
+                if kind == p.EventType.WATCHDOG_WARNING:
+                    fields = dict(deadlineAtUnixMs=100000, remainingMs=3000)
+                if kind == p.EventType.WAKE_AVAILABILITY:
+                    fields = dict(catalogRevision=2)
+                result = m.consume(1, msg(kind, 1, **fields), 10)
                 self.assertEqual(result.view.last_event_seq, 1)
                 self.assertEqual(result.events[0].type, kind)
                 if kind == p.EventType.COMPLETED:

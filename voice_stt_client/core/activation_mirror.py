@@ -51,6 +51,11 @@ class Deadline:
     def remaining(self, now: float) -> int:
         return max(0, self.remaining_ms - int(max(0, now - self.received_at) * 1000))
 
+    def matches(self, other: Deadline | None) -> bool:
+        # The server projects one monotonic deadline with separately rounded
+        # wall time and remaining milliseconds on each publication.
+        return other is not None and abs(self.unix_ms - other.unix_ms) <= 1
+
 
 @dataclass(frozen=True)
 class InputView:
@@ -59,6 +64,7 @@ class InputView:
     primary_source: str | None = None
     deadline: Deadline | None = None
     close_requested: bool = False
+    recording_segment: tuple[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -77,6 +83,7 @@ class ActivationView:
     reason: str | None = None
     wake_word_id: str | None = None
     watchdog: Deadline | None = None
+    watchdog_event_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -139,6 +146,7 @@ class Reduction:
     finals: tuple[FinalResult, ...] = ()
     events: tuple[p.Event, ...] = ()
     effects: tuple[str, ...] = ()
+    accepted_terminals: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -203,8 +211,9 @@ class ActivationMirror:
                           self.capabilities, bool(self._loss) or any(a.incomplete for a in self.activations.values()),
                           tuple(sorted(self._loss)), self._deadline is not None)
 
-    def _result(self, finals=(), events=(), effects=()):
-        return Reduction(self.view, tuple(finals), tuple(events), tuple(dict.fromkeys(effects)))
+    def _result(self, finals=(), events=(), effects=(), accepted_terminals=()):
+        return Reduction(self.view, tuple(finals), tuple(events), tuple(dict.fromkeys(effects)),
+                         tuple(accepted_terminals))
 
     def _retain(self, finals):
         # Only retire a settled *prefix*. A late final, missing lifecycle or
@@ -245,11 +254,11 @@ class ActivationMirror:
             if key not in protected:
                 del self._seen[key]
 
-    def _bounded_result(self, finals=(), events=(), effects=()):
+    def _bounded_result(self, finals=(), events=(), effects=(), accepted_terminals=()):
         self._retain(finals)
         if max(len(self.activations), len(self.segments)) > self.limits.max_records:
             return self._fail("session_retention_overflow")
-        return self._result(finals, events, effects)
+        return self._result(finals, events, effects, accepted_terminals)
 
     def _current(self, generation, session_id):
         return (generation == self.generation and session_id == self.session_id
@@ -314,6 +323,7 @@ class ActivationMirror:
         return None if self._deadline is None else max(0, self._deadline - now)
 
     def _mark_loss(self, reason):
+        self._clear_watchdog(self.input.activation_id)
         for key, a in tuple(self.activations.items()):
             if a.status not in ACTIVATION_TERMINALS:
                 self.activations[key] = replace(a, status="terminal_unknown", input_closed=True,
@@ -357,13 +367,14 @@ class ActivationMirror:
             self._buffer_bytes += size
             return self._result(effects=effects)
         self._remember(message.eventId, fingerprint)
-        finals, effects = [], []
-        if not self._reduce(message, now, finals, effects):
+        finals, effects, accepted_terminals = [], [], []
+        if not self._reduce(message, now, finals, effects, accepted_terminals):
             effects.extend(self._request_snapshot(now, resync=True))
             return self._result(effects=effects)
         self.last_event_seq = message.eventSeq
         self.state_version = max(self.state_version, message.stateVersion)
-        return self._bounded_result(finals, () if "retired_event" in effects else (message,), effects)
+        return self._bounded_result(finals, () if "retired_event" in effects else (message,),
+                                    effects, accepted_terminals)
 
     def _activation(self, key):
         return self.activations.setdefault(key, ActivationView(key))
@@ -373,13 +384,44 @@ class ActivationMirror:
             return None
         return Deadline(data["deadlineAtUnixMs"], data["remainingMs"], now)
 
+    def _clear_watchdog(self, aid):
+        activation = self.activations.get(aid)
+        if activation and activation.watchdog is not None:
+            self.activations[aid] = replace(activation, watchdog=None, watchdog_event_id=None)
+
+    def _watchdog(self, event, activation, now):
+        d, current = event.payload, self.input
+        if (activation is None or current.activation_id != activation.activation_id
+                or current.phase != p.InputPhase.SEGMENT_ACTIVE or current.deadline is None
+                or activation.input_closed or activation.status != "open"
+                or event.stateVersion < self.state_version or activation.watchdog is not None):
+            return
+        deadline = self._deadline_view(d, now)
+        if not current.deadline.matches(deadline) or not deadline.remaining_ms:
+            return
+        sid, sequence = d["segmentId"], d["segmentSequence"]
+        recording = self.segments.get(current.recording_segment[0]) if current.recording_segment else None
+        if recording is not None and recording.status != "recording":
+            return
+        if sid is not None:
+            segment = self.segments.get(sid)
+            if (sequence <= self._retired_segment_sequence
+                    or current.recording_segment not in (None, (sid, sequence))
+                    or self._sequences.get(sequence) not in (None, sid)
+                    or segment is not None and (segment.activation_id != activation.activation_id
+                        or segment.sequence != sequence or segment.status != "recording")):
+                return
+            self.input = replace(current, recording_segment=(sid, sequence))
+        self.activations[activation.activation_id] = replace(
+            activation, watchdog=deadline, watchdog_event_id=event.eventId)
+
     def _retired(self, event):
         return ((event.type in SEGMENT_EVENTS
                  and event.payload["segmentSequence"] <= self._retired_segment_sequence)
                 or (event.type == p.EventType.ACTIVATION_STARTED
                     and event.payload["activationSequence"] <= self._retired_activation_sequence))
 
-    def _reduce(self, event, now, finals, effects, *, historical=False):
+    def _reduce(self, event, now, finals, effects, accepted_terminals=None, *, historical=False):
         d, kind = event.payload, event.type
         if isinstance(event, p.UnknownEvent):
             effects.append("unknown_event")
@@ -387,6 +429,10 @@ class ActivationMirror:
         aid = None if kind in SESSION_EVENTS else d.get("activationId")
         if self._retired(event):
             effects.append("retired_event")
+            return True
+        if kind == p.EventType.WATCHDOG_WARNING:
+            if not historical:
+                self._watchdog(event, self.activations.get(aid), now)
             return True
         # After compaction, unknown lifecycle IDs cannot safely be recreated:
         # they may name a retired cancelled activation. Snapshot salvage is
@@ -416,28 +462,47 @@ class ActivationMirror:
                 old = self.activations.get(self.input.activation_id)
                 if old and old.activation_id != aid:
                     self.activations[old.activation_id] = replace(old, input_closed=True, status=(
-                        old.status if old.status in ACTIVATION_TERMINALS else "draining"))
+                        old.status if old.status in ACTIVATION_TERMINALS else "draining"),
+                        watchdog=None, watchdog_event_id=None)
+                self._clear_watchdog(aid)
                 self.input = InputView(p.InputPhase.WAITING_FIRST_SPEECH, aid, d["primarySource"])
                 effects.extend(self._request_snapshot(now))
         elif kind == p.EventType.PHASE_CHANGED and not historical:
-            if aid == self.input.activation_id:
+            if aid is None and d["inputPhase"] == p.InputPhase.IDLE:
+                self._clear_watchdog(self.input.activation_id)
+                if self.input.phase == p.InputPhase.SEGMENT_ACTIVE:
+                    self.input = replace(self.input, deadline=None)
+            elif aid == self.input.activation_id:
                 phase = p.InputPhase(d["inputPhase"])
+                deadline = self._deadline_view(d, now)
+                same_recording = (phase == self.input.phase == p.InputPhase.SEGMENT_ACTIVE
+                                  and d["previousPhase"] == p.InputPhase.SEGMENT_ACTIVE)
+                if (not same_recording or self.input.deadline is None
+                        or not self.input.deadline.matches(deadline)
+                        or event.stateVersion > self.state_version):
+                    self._clear_watchdog(aid)
                 self.input = (InputView() if phase == p.InputPhase.IDLE else
-                              replace(self.input, phase=phase, deadline=self._deadline_view(d, now),
+                              replace(self.input, phase=phase, deadline=deadline,
+                                      recording_segment=self.input.recording_segment if same_recording else None,
                                       close_requested=phase == p.InputPhase.CLOSING_INPUT))
         elif kind == p.EventType.INPUT_CLOSED and not historical:
             self.activations[aid] = replace(a, input_closed=True, close_reason=d["reason"],
                                             caused_by_command_id=d["causedByCommandId"],
                                             accepted_count=max(a.accepted_count, d["acceptedSegmentCount"]),
-                                            status=a.status if a.status in ACTIVATION_TERMINALS else "draining")
+                                            status=a.status if a.status in ACTIVATION_TERMINALS else "draining",
+                                            watchdog=None, watchdog_event_id=None)
             if aid == self.input.activation_id:
                 self.input = InputView()
         elif kind in (p.EventType.ACTIVATION_COMPLETED, p.EventType.ACTIVATION_CANCELLED, p.EventType.ACTIVATION_FAILED):
             status = kind.split(".")[1]
-            if a.status not in ACTIVATION_TERMINALS:
-                self.activations[aid] = replace(a, status=status, reason=d.get("reason"),
-                                                accepted_count=max(a.accepted_count, d["acceptedSegmentCount"]),
-                                                terminal_count=max(a.terminal_count, d["terminalSegmentCount"]))
+            if a.status in ACTIVATION_TERMINALS:
+                return True
+            if accepted_terminals is not None:
+                accepted_terminals.append(event.eventId)
+            self.activations[aid] = replace(a, status=status, reason=d.get("reason"),
+                                            accepted_count=max(a.accepted_count, d["acceptedSegmentCount"]),
+                                            terminal_count=max(a.terminal_count, d["terminalSegmentCount"]),
+                                            watchdog=None, watchdog_event_id=None)
             if status in ("cancelled", "failed"):
                 for key, s in tuple(self.segments.items()):
                     if s.activation_id == aid and s.status not in SEGMENT_TERMINALS:
@@ -449,10 +514,23 @@ class ActivationMirror:
             s = s or SegmentView(aid, sid, seq)
             if s.status in SEGMENT_TERMINALS:
                 return True
+            if not historical and self.input.activation_id == aid and self.input.phase == p.InputPhase.SEGMENT_ACTIVE:
+                current = self.input.recording_segment
+                if kind == p.EventType.RECORDING_STARTED and s.status == "recording" and current != (sid, seq):
+                    if current is not None:
+                        self._clear_watchdog(aid)
+                        self.input = replace(self.input, deadline=None)
+                    self.input = replace(self.input, recording_segment=(sid, seq))
+                elif kind in (p.EventType.RECORDING_ENDED, p.EventType.COMPLETED, p.EventType.DISCARDED,
+                              p.EventType.FAILED) and (current == (sid, seq) or current is None and s.status == "recording"):
+                    self._clear_watchdog(aid)
+                    self.input = replace(self.input, deadline=None)
             if kind in (p.EventType.COMPLETED, p.EventType.DISCARDED, p.EventType.FAILED):
                 status, text, reason = kind.split(".")[1], d.get("text"), d.get("reason")
                 if kind == p.EventType.COMPLETED and a.status in ("cancelled", "failed"):
                     status, text, reason = "discarded", None, "activation_" + a.status
+                elif accepted_terminals is not None:
+                    accepted_terminals.append(event.eventId)
                 self.segments[sid] = replace(s, status=status, preview=None, text=text, reason=reason,
                                              event_id=event.eventId, event_seq=event.eventSeq)
                 if status == "completed":
@@ -465,8 +543,6 @@ class ActivationMirror:
                 status = {p.EventType.RECORDING_STARTED: "recording", p.EventType.RECORDING_ENDED: "recorded",
                           p.EventType.TRANSCRIPTION_ACCEPTED: "accepted"}[kind]
                 self.segments[sid] = replace(s, status=status if rank[status] > rank[s.status] else s.status)
-        elif kind == p.EventType.WATCHDOG_WARNING and not historical:
-            self.activations[aid] = replace(a, watchdog=self._deadline_view(d, now))
         elif kind == p.EventType.WAKE_DETECTED:
             self.activations[aid] = replace(a, wake_word_id=d["wakeWordId"])
         elif kind == p.EventType.WAKE_AVAILABILITY and not historical:
@@ -492,9 +568,19 @@ class ActivationMirror:
             if known and known.sequence is not None and known.sequence != item["activationSequence"]:
                 return self.protocol_fault(self.generation, now)
         previous = set(self.activations)
+        previous_input = self.input
         inp = d["input"]
         self.input = InputView(p.InputPhase(inp["phase"]), inp["activationId"], inp["primarySource"],
                                self._deadline_view(inp, now), inp["closeRequested"])
+        same_recording = (previous_input.activation_id == self.input.activation_id
+                          and previous_input.phase == self.input.phase == p.InputPhase.SEGMENT_ACTIVE
+                          and previous_input.deadline is not None
+                          and previous_input.deadline.matches(self.input.deadline)
+                          and self.input.deadline.remaining_ms > 0)
+        if same_recording:
+            self.input = replace(self.input, recording_segment=previous_input.recording_segment)
+        else:
+            self._clear_watchdog(previous_input.activation_id)
         visible = set()
         if self.input.activation_id:
             aid = self.input.activation_id
@@ -520,12 +606,24 @@ class ActivationMirror:
         buffered = sorted(self._buffer.items())
         self._clear_wait()
         self.state = MirrorState.READY
-        finals, effects, events = [], [], []
+        finals, effects, events, accepted_terminals = [], [], [], []
         historical_ids = set()
         for seq, (event, received_at, size) in buffered:
             if seq <= snapshot.lastEventSeq:
                 if event.payload.get("activationId"):
                     historical_ids.add(event.payload["activationId"])
+                if (same_recording and event.payload.get("activationId") == previous_input.activation_id
+                        and (event.type in (p.EventType.INPUT_CLOSED, p.EventType.ACTIVATION_STARTED)
+                            or event.type == p.EventType.PHASE_CHANGED
+                            and (event.payload["previousPhase"] != p.InputPhase.SEGMENT_ACTIVE
+                                 or event.payload["inputPhase"] != p.InputPhase.SEGMENT_ACTIVE
+                                 or not previous_input.deadline.matches(self._deadline_view(event.payload, received_at)))
+                            or event.type in (p.EventType.RECORDING_STARTED, p.EventType.RECORDING_ENDED)
+                            and (event.type == p.EventType.RECORDING_ENDED
+                                 or (event.payload["segmentId"], event.payload["segmentSequence"]) != previous_input.recording_segment))):
+                    self._clear_watchdog(previous_input.activation_id)
+                    self.input = replace(self.input, recording_segment=None)
+                    same_recording = False
                 if not self._reduce(event, received_at, finals, effects, historical=True):
                     effects.extend(self._request_snapshot(now, resync=True))
             elif self.state == MirrorState.RESYNCING or seq != self.last_event_seq + 1:
@@ -533,7 +631,7 @@ class ActivationMirror:
                 self._buffer[seq] = (event, received_at, size)
                 self._buffer_bytes += size
             else:
-                if self._reduce(event, received_at, finals, effects):
+                if self._reduce(event, received_at, finals, effects, accepted_terminals):
                     self.last_event_seq = seq
                     self.state_version = max(self.state_version, event.stateVersion)
                     if not self._retired(event):
@@ -556,4 +654,9 @@ class ActivationMirror:
             self.activations[aid] = a
             if a.incomplete:
                 effects.append("incomplete")
-        return self._bounded_result(finals, events, effects)
+        active = self.activations.get(self.input.activation_id)
+        if active and active.watchdog is not None and not active.watchdog.remaining(now):
+            # Keep the accepted identity for dedupe. A buffered warning whose
+            # time ran out while resyncing must not start a new cue.
+            self.activations[active.activation_id] = replace(active, watchdog_event_id=None)
+        return self._bounded_result(finals, events, effects, accepted_terminals)

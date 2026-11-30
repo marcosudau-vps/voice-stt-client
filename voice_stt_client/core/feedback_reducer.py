@@ -19,13 +19,15 @@ from voice_stt_client.core.event_models import (
 from voice_stt_client.core.event_normalizer import EventNormalizer
 from voice_stt_client.core.event_protocol import EventProtocolResult
 from voice_stt_client.core.feedback_mapping import FeedbackMappingConfig, FeedbackRule
-from .feedback_mapping import LedVerb, migrate_v2_feedback_mapping
+from .feedback_mapping import LedCall, LedVerb, migrate_v2_feedback_mapping
 from .v2_feedback import FeedbackSnapshot, PHASE_KEYS, project_feedback
 from .activation_mirror import MirrorState, SEGMENT_TERMINALS
 from . import protocol_v2 as p
 
 
 DEFAULT_DEDUPE_LIMIT = 2048
+TERMINAL_CUES = frozenset((p.EventType.DISCARDED, p.EventType.FAILED,
+                           p.EventType.ACTIVATION_CANCELLED, p.EventType.ACTIVATION_FAILED))
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,7 @@ class FeedbackDecision:
     revision: int = 0
     snapshot: FeedbackSnapshot | None = None
     persistent: bool = False
+    watchdog_clear_led: tuple[LedCall, ...] = ()
 
 
 class FeedbackReducer:
@@ -112,6 +115,7 @@ class FeedbackEngine:
         dedupe_limit: int = DEFAULT_DEDUPE_LIMIT,
         normalizer: Optional[EventNormalizer] = None,
         on_observation=None,
+        runtime_view=None,
     ) -> None:
         mapping.validate()
         FeedbackReducer._validate_limit(dedupe_limit)
@@ -130,6 +134,7 @@ class FeedbackEngine:
         self.domain_events = 0
         self.diagnostic_events = 0
         self.on_observation = on_observation
+        self._runtime_view = runtime_view
 
     def _observe(self, event_type, **details):
         """Optional non-throwing structured callback; the port owns its sink."""
@@ -144,18 +149,47 @@ class FeedbackEngine:
         return FeedbackRule(led=tuple(c for c in rule.led if not c.is_event), app=rule.app)
 
     def _v2_project(self):
+        view = self._v2_view
+        runtime = self._runtime_view() if self._runtime_view else None
+        scope_confirmed = True
+        if runtime is not None:
+            scope_confirmed = (runtime.mirror.generation, runtime.mirror.session_id) == (
+                runtime.generation, runtime.session_id)
+            view = replace(runtime.mirror, generation=runtime.generation, session_id=runtime.session_id)
+        if view is None:
+            return None
         self.state = replace(self.state, revision=self.state.revision + 1)
-        snapshot = project_feedback(self._v2_view, self.state.revision,
+        snapshot = project_feedback(view, self.state.revision,
             log_state=self.state.event_connection, issues=self._v2_issues)
+        connected = scope_confirmed and view.state == MirrorState.READY and view.session_id is not None
+        microphone_lost = not view.audio_available
+        if runtime is not None:
+            # A routine snapshot clarification leaves the transport and mirror
+            # available. A transport failure or real mirror resync takes priority.
+            connected = (connected and runtime.transport == 'ready' and runtime.connection_issue is None
+                         and not runtime.closing)
+            microphone_lost = runtime.microphone_muted or runtime.microphone_unavailable
+            snapshot = replace(snapshot, terminal_app_ready=runtime.ready and not microphone_lost)
+            if not runtime.ready and snapshot.availability == MirrorState.READY:
+                snapshot = replace(snapshot, availability=runtime.transport, manual_available=False)
+            if not microphone_lost:
+                snapshot = replace(snapshot, diagnostics=tuple(issue for issue in snapshot.diagnostics
+                                                              if issue != 'device_off'))
+            if runtime.closing or not scope_confirmed:
+                snapshot = replace(snapshot, watchdog=None)
         self._v2_snapshot = snapshot
         phase = snapshot.phase
         visible = (FeedbackState.RECORDING if phase == p.InputPhase.SEGMENT_ACTIVE
                    else FeedbackState.IDLE if phase == p.InputPhase.IDLE else FeedbackState.STARTING)
         self.state = replace(self.state, source=FeedbackSource.DOMAIN, visible_state=visible)
-        rule = self._persistent(self.mapping.rule_for(PHASE_KEYS[phase]))
-        if snapshot.availability != MirrorState.READY or not snapshot.audio_available:
-            rule = self._persistent(self.mapping.rule_for(CanonicalEventType.CLIENT_MICROPHONE_LOST
-                if not snapshot.audio_available else CanonicalEventType.CLIENT_TRANSPORT_DISCONNECTED))
+        key = PHASE_KEYS[phase]
+        if not connected:
+            key = CanonicalEventType.CLIENT_TRANSPORT_DISCONNECTED
+        elif microphone_lost:
+            key = CanonicalEventType.CLIENT_MICROPHONE_LOST
+        elif not view.audio_available:
+            key = CanonicalEventType.CLIENT_TRANSPORT_DISCONNECTED
+        rule = self._persistent(self.mapping.rule_for(key))
         # Avoid continuously resetting lasting LED effects on every interim,
         # log keepalive or background result. UI always gets the fresh snapshot.
         emitted = rule if rule != self._v2_persistent_rule else FeedbackRule()
@@ -183,14 +217,19 @@ class FeedbackEngine:
                     return ()
             fresh = self._v2_view is None or view.generation != self._v2_view.generation
             if fresh:
-                self.state = FeedbackReducerState(generation=view.generation, session_id=view.session_id)
-                self._v2_persistent_rule = FeedbackRule()
+                self.state = FeedbackReducerState(generation=view.generation, session_id=view.session_id,
+                                                  revision=self.state.revision)
                 self._v2_issues = ()
                 self._v2_observed = ()
             previous_view = self._v2_view
             self._v2_view = view
             decisions = [self._v2_project()]
+            current_scope = (self._v2_snapshot.generation, self._v2_snapshot.session_id)
+            if (current_scope != (view.generation, view.session_id)
+                    or self._v2_snapshot.event_seq != view.last_event_seq):
+                return tuple(decisions)
             finals = {f.event_id for f in reduction.finals}
+            accepted_terminals = set(reduction.accepted_terminals)
             events = list(reduction.events)
             # Salvaged final payloads from resync are not lifecycle replay; only
             # real first terminals can announce completion, never snapshot counts.
@@ -220,6 +259,8 @@ class FeedbackEngine:
                     continue
                 if raw.type == p.EventType.COMPLETED and raw.eventId not in finals:
                     continue
+                if raw.type in TERMINAL_CUES and raw.eventId not in accepted_terminals:
+                    continue
                 if raw.type == p.EventType.INPUT_CLOSED:
                     if (fresh or previous_view.state != MirrorState.READY
                         or view.state != MirrorState.READY
@@ -233,8 +274,11 @@ class FeedbackEngine:
                     if (not segment or segment.status in SEGMENT_TERMINALS
                         or segment.activation_id != view.input.activation_id):
                         continue
-                if raw.type == p.EventType.WATCHDOG_WARNING and raw.payload['activationId'] != view.input.activation_id:
-                    continue
+                if raw.type == p.EventType.WATCHDOG_WARNING:
+                    activation = view.activations.get(view.input.activation_id)
+                    if (view.state != MirrorState.READY or self._v2_snapshot.watchdog is None
+                            or activation is None or activation.watchdog_event_id != raw.eventId):
+                        continue
                 ids, keys = FeedbackReducer._identity_keys(event)
                 duplicate = any(k in self.state.seen_event_ids for k in ids) or any(k in self.state.seen_correlations for k in keys)
                 self.state = replace(self.state,
@@ -246,12 +290,16 @@ class FeedbackEngine:
                 # Lasting state belongs exclusively to the foreground projection.
                 # A-complete may pulse over B but must settle back into B.
                 rule = replace(rule, led=tuple(c for c in rule.led if c.is_event), app=rule.app)
+                watchdog_clear_led = ()
                 if raw.type == p.EventType.WATCHDOG_WARNING:
                     remaining = raw.payload['remainingMs']
                     rule = replace(rule, led=tuple(replace(c, config=dict(c.config, duration_ms=max(1, remaining)))
                         if c.verb == LedVerb.SET_OVERLAY else c for c in rule.led))
+                    clear = self.mapping.rule_for(CanonicalEventType.CLIENT_DICTATION_TIMEOUT_WARNING_CLEARED)
+                    watchdog_clear_led = tuple(call for call in clear.led if call.verb == LedVerb.SET_OVERLAY)
                 decision = FeedbackDecision(self.state.visible_state, FeedbackSource.DOMAIN, rule,
-                    event=event, impulse=event.impulse, revision=self.state.revision, snapshot=self._v2_snapshot)
+                    event=event, impulse=event.impulse, revision=self.state.revision, snapshot=self._v2_snapshot,
+                    watchdog_clear_led=watchdog_clear_led)
                 self._observe('client.feedback.decision', generation=view.generation, session_id=view.session_id,
                     activation_id=event.details.get('activationId'), segment_id=event.details.get('segmentId'),
                     command_id=event.details.get('commandId'), correlation_id=event.correlation_id,
@@ -260,6 +308,10 @@ class FeedbackEngine:
                 decisions.append(decision)
             return tuple(decisions)
 
+    def refresh_runtime(self):
+        with self._lock:
+            return self._v2_project()
+
     def update_v2_issues(self, issues=()) -> FeedbackDecision | None:
         """UI/output status only; explicit stable categories, no raw errors."""
         known = {'history_unavailable', 'injection_failed', 'key_rejected', 'sound_failed', 'led_unavailable', 'action_blocked'}
@@ -267,7 +319,7 @@ class FeedbackEngine:
             raise ValueError('unknown feedback issue')
         with self._lock:
             self._v2_issues = tuple(dict.fromkeys(issues))
-            return None if self._v2_view is None else self._v2_project()
+            return self._v2_project()
 
     @property
     def unknown_events(self) -> Mapping[str, int]:

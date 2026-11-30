@@ -149,6 +149,7 @@ class V2MediaConnection:
         self._capture_progress_at = time.monotonic()
         self._log_shutdown_task = None
         self._reported_available = None
+        self.on_audio_availability = None
         self._overflow_at_last_send = 0
         self._overflow_streak = 0
         old_status, old_accepted, old_lost = session.on_status, session.on_accepted, session.on_lost
@@ -178,6 +179,12 @@ class V2MediaConnection:
     @property
     def audio_available(self):
         return self.device_available and self.capture_available and not self.hardware_muted
+
+    @property
+    def device_unavailable(self):
+        binding = self.session.binding
+        return (not self.device_available
+                or binding is not None and self._reported_available == (binding, False))
 
     def _block(self):
         self._gate = False
@@ -383,6 +390,8 @@ class V2MediaConnection:
             await self.session.reconnect(binding, "audio_availability_rejected")
             raise CommandFailure("audio availability rejected")
         self._reported_available = (binding, available)
+        if self.on_audio_availability:
+            self.on_audio_availability()
 
     def counters(self):
         return {"sent": self.sent, "gated": self.gated, "overflow": self.queue.overflow,
