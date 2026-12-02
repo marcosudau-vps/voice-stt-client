@@ -66,10 +66,15 @@ class ServerHTTP(FakeHTTP):
         self.down = False
         self.delay = 0
         self.admin_requests = []
+        # Presented key values (synthetic test sentinels only, never real
+        # credentials) to prove cross-origin isolation per key, not just
+        # per-request presence.
+        self.admin_keys = []
 
     async def request(self, method, path, *, body=None, admin_key=None):
         if admin_key is not None:
             self.admin_requests.append((method, path))
+            self.admin_keys.append(admin_key)
         if self.down:
             raise SettingsError('http_unavailable')
         if self.delay:
@@ -563,6 +568,16 @@ class Switch(Harness):
         view = await fresh.load_credential()
         self.assertEqual((view.origin, view.credential_saved, view.admin_verified), (ORIGIN_B, False, False))
         self.assertEqual(len(vault.values), 1)
+        # A distinct B key is verified and used only on B; A's key never
+        # reaches B and vice versa (per-origin credentials, per-key proof).
+        secret_b = 'synthetic-b-admin-key'
+        view = await fresh.verify(secret_b, remember=True)
+        self.assertTrue(view.admin_verified)
+        self.assertEqual(self.world.a.http.admin_keys, [SECRET])
+        self.assertEqual(self.world.b.http.admin_keys, [secret_b])
+        self.assertNotIn(SECRET, self.world.b.http.admin_keys)
+        self.assertNotIn(secret_b, self.world.a.http.admin_keys)
+        self.assertEqual(len(vault.values), 2)
 
     async def test_admin_transaction_in_flight_finishes_on_old_origin_before_rebind(self):
         r, _ = await self.start()
