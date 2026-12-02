@@ -98,6 +98,52 @@ class RuntimeFallbackTests(unittest.TestCase):
         feedback, _ = self.make(start_sound=None)
         self.assertEqual(feedback.usable_path(SoundCueId.START), (None, "unset"))
 
+    def test_removed_file_falls_back_but_keeps_configured_value(self):
+        """§67: selected file removed before playback -> default, value kept."""
+        with tempfile.TemporaryDirectory() as folder:
+            target = wav(Path(folder) / "gone.wav")
+            feedback, config = self.make(start_sound=str(target))
+            path, origin = feedback.usable_path(SoundCueId.START)
+            self.assertEqual(origin, "configured")
+            target.unlink()
+            fresh, _ = self.make(start_sound=str(target))
+            path, origin = fresh.usable_path(SoundCueId.START)
+            self.assertEqual(origin, "default")
+            self.assertTrue(path.is_file())
+            self.assertEqual(config.start_sound, str(target))
+
+    def test_directory_instead_of_file_falls_back(self):
+        """§67: directory instead of a file is not a usable sound."""
+        with tempfile.TemporaryDirectory() as folder:
+            feedback, _ = self.make(start_sound=folder)
+            path, origin = feedback.usable_path(SoundCueId.START)
+            self.assertEqual(origin, "default")
+            self.assertTrue(path.is_file())
+
+    def test_invalid_wav_content_falls_back(self):
+        """§67: corrupt/foreign content with a .wav suffix is refused."""
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "broken.wav"
+            target.write_bytes(b"this is plain text, not a WAVE file")
+            check = inspect_sound_value(str(target))
+            self.assertFalse(check.ok)
+            feedback, _ = self.make(start_sound=str(target))
+            path, origin = feedback.usable_path(SoundCueId.START)
+            self.assertEqual(origin, "default")
+            self.assertTrue(path.is_file())
+
+    def test_unsupported_extension_falls_back(self):
+        """§67: MP3 and other non-runtime formats fall back to the default."""
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "cue.mp3"
+            target.write_bytes(b"ID3" + b"\0" * 64)
+            check = inspect_sound_value(str(target))
+            self.assertFalse(check.ok)
+            feedback, _ = self.make(start_sound=str(target))
+            path, origin = feedback.usable_path(SoundCueId.START)
+            self.assertEqual(origin, "default")
+            self.assertTrue(path.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
