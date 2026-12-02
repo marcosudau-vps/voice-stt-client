@@ -17,6 +17,8 @@ from voice_stt_client.core.event_models import CanonicalEventType
 from voice_stt_client.core.feedback_mapping import LedVerb, SoundCueId, SoundEffect as MappedSoundEffect
 from voice_stt_client.core.feedback_sound_editing import (
     SoundPathError,
+    default_cue_value,
+    inspect_sound_value,
     package_resource_root,
     resolve_sound_value,
 )
@@ -59,6 +61,9 @@ class SoundFeedback(QObject):
         self._resource_root = resource_root
         self._effects: dict[SoundCueId, QSoundEffect] = {}
         self._reported_failures: set[str] = set()
+        # AP-FINAL-CONNECTION-R03 (WP5): per-cue load fallback; the configured
+        # value itself is never changed (it stays visible in the settings).
+        self._usable: dict[SoundCueId, tuple[Optional[str], Optional[Path], str]] = {}
 
     def apply_config(self, config: FeedbackConfig) -> None:
         for effect in self._effects.values():
@@ -70,6 +75,39 @@ class SoundFeedback(QObject):
         self._effects.clear()
         self.config = config
         self._reported_failures.clear()
+        self._usable.clear()
+
+    def usable_path(self, cue: SoundCueId) -> tuple[Optional[Path], str]:
+        """(file actually played, 'configured'|'default'|'disabled'|'unset').
+
+        Validated once per configuration: the configured file, else the
+        packaged default sound for the cue, else the cue is disabled.
+        """
+        value = self._path_for_cue(cue)
+        cached = self._usable.get(cue)
+        if cached is not None and cached[0] == value:
+            return cached[1], cached[2]
+        root = self._resource_root or application_resource_root()
+        if not value:
+            result = (None, "unset")
+        else:
+            check = inspect_sound_value(value, resource_root=root)
+            if check.ok and check.path is not None:
+                result = (check.path, "configured")
+            else:
+                default = inspect_sound_value(default_cue_value(cue), resource_root=root)
+                if default.ok and default.path is not None:
+                    result = (default.path, "default")
+                else:
+                    result = (None, "disabled")
+                self._report_failure(
+                    f"fallback:{cue.value}",
+                    "Configured sound for cue %s is not usable (%s); using %s.",
+                    cue.value, check.status.value,
+                    "the packaged default" if result[1] == "default" else "no sound",
+                )
+        self._usable[cue] = (value, *result)
+        return result
 
     def play(self, effect: Optional[MappedSoundEffect]) -> bool:
         if not self.config.sounds_enabled or effect is None:
@@ -84,17 +122,8 @@ class SoundFeedback(QObject):
             timeout_player = self._effects.get(SoundCueId.TIMEOUT_TICK)
             if timeout_player is not None:
                 timeout_player.stop()
-        path_value = self._path_for_cue(effect.cue)
-        if not path_value:
-            return False
-        try:
-            path = resolve_sound_asset(path_value, resource_root=self._resource_root)
-        except SoundPathError:
-            self._report_failure(
-                f"invalid:{effect.cue.value}",
-                "Sound path for cue %s is not usable.",
-                effect.cue.value,
-            )
+        path, _origin = self.usable_path(effect.cue)
+        if path is None:
             return False
         if not path.is_file():
             self._report_failure(
@@ -102,6 +131,7 @@ class SoundFeedback(QObject):
                 "Sound asset is unavailable: %s",
                 path,
             )
+            self._usable.pop(effect.cue, None)
             return False
         try:
             player = self._effect_for_cue(effect.cue)

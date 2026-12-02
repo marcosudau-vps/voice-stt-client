@@ -80,6 +80,8 @@ __all__ = [
     "SoundFileStatus",
     "SoundPathError",
     "check_sound_file",
+    "default_cue_value",
+    "user_sound_root",
     "feedback_event_catalog",
     "inspect_sound_value",
     "mapping_led_changed",
@@ -110,6 +112,13 @@ RUNTIME_SOUND_EXTENSIONS: tuple[str, ...] = (".wav",)
 
 _BUNDLED = "bundled:"
 _EXTERNAL = "external:"
+_USER = "user:"
+"""AP-FINAL-CONNECTION-R03 (WP5): ``user:<posix>`` is relative to the client's
+``sounds/`` folder. Stable when the data folder (or a portable installation)
+moves; can never leave that folder (same segment rule as ``bundled:``)."""
+
+DEFAULT_CUE_SOUND_DIR = "debug"
+"""Packaged per-cue defaults: ``assets/feedback_sounds/debug/<cue>.wav``."""
 
 
 class SoundPathError(ValueError):
@@ -127,6 +136,33 @@ def package_resource_root() -> Path:
     if frozen_root:
         return Path(frozen_root) / "voice_stt_client"
     return Path(__file__).resolve().parent.parent
+
+
+def user_sound_root() -> Path:
+    """The ``sounds/`` folder of the active data layout (created at start)."""
+    from .data_paths import runtime_layout
+    return runtime_layout().sounds_dir
+
+
+def default_cue_value(cue) -> str:
+    """Stored value of the packaged default sound for one cue."""
+    value = getattr(cue, "value", cue)
+    return f"{BUNDLED_SOUND_ROOT}/{DEFAULT_CUE_SOUND_DIR}/{value}.wav"
+
+
+def _user_relative(path: Path, user_root: Path) -> Optional[str]:
+    """Relative POSIX path of ``path`` below ``user_root``; None when outside."""
+    try:
+        base = Path(os.path.normcase(os.path.realpath(user_root)))
+        target = Path(os.path.normcase(os.path.realpath(path)))
+        relative = target.relative_to(base)
+    except (OSError, ValueError):
+        return None
+    # Keep the file name's own spelling (normcase lowers it on Windows).
+    original = Path(os.path.realpath(path))
+    parts = original.parts[-len(relative.parts):] if relative.parts else ()
+    text = "/".join(parts)
+    return text if _valid_bundled_relative(text) else None
 
 
 def _valid_bundled_relative(relative: str) -> bool:
@@ -148,7 +184,7 @@ def _external_path(raw: str) -> Path:
 
 
 def resolve_sound_value(
-    value: Optional[str], *, resource_root: Path | None = None
+    value: Optional[str], *, resource_root: Path | None = None, user_root: Path | None = None
 ) -> Optional[Path]:
     """Resolve a stored cue value or a widget reference to a file path.
 
@@ -156,6 +192,7 @@ def resolve_sound_value(
 
     * ``bundled:<posix>`` -> below ``<resource_root>/assets/feedback_sounds``;
     * ``external:<absolute>`` -> that absolute path;
+    * ``user:<posix>`` -> below the client's ``sounds/`` folder (``user_root``);
     * an absolute path (``~`` is expanded, as before) -> unchanged;
     * a relative path -> below ``resource_root`` (package resources, also when
       frozen), never below the current working directory.
@@ -179,6 +216,12 @@ def resolve_sound_value(
         return root.joinpath(*BUNDLED_SOUND_ROOT.split("/"), *relative.split("/"))
     if value.startswith(_EXTERNAL):
         return _external_path(value[len(_EXTERNAL):])
+    if value.startswith(_USER):
+        relative = value[len(_USER):]
+        if not _valid_bundled_relative(relative):
+            raise SoundPathError("Ungültige user-Referenz (verlässt den Soundordner)")
+        root = user_root or user_sound_root()
+        return Path(root).joinpath(*relative.split("/"))
     try:
         path = Path(value).expanduser()
     except RuntimeError as exc:  # home directory cannot be determined
@@ -196,7 +239,7 @@ def resolve_sound_value(
 
 
 def stored_to_reference(
-    value: Optional[str], *, resource_root: Path | None = None
+    value: Optional[str], *, resource_root: Path | None = None, user_root: Path | None = None
 ) -> Optional[str]:
     """Widget reference for a stored cue value (read direction, no migration).
 
@@ -206,9 +249,12 @@ def stored_to_reference(
     """
     if value is None or value == "":
         return None
-    path = resolve_sound_value(value, resource_root=resource_root)
+    path = resolve_sound_value(value, resource_root=resource_root, user_root=user_root)
     if value.startswith((_BUNDLED, _EXTERNAL)):
         return value
+    if value.startswith(_USER):
+        # The widget lists the sounds/ folder (additional_paths) as external.
+        return _EXTERNAL + Path(os.path.normpath(path)).as_posix()
     if not Path(value).expanduser().is_absolute():
         relative = PurePosixPath(os.path.normpath(value).replace("\\", "/"))
         try:
@@ -223,11 +269,12 @@ def stored_to_reference(
     return _EXTERNAL + absolute.as_posix()
 
 
-def reference_to_stored(reference: Optional[str]) -> Optional[str]:
+def reference_to_stored(reference: Optional[str], *, user_root: Path | None = None) -> Optional[str]:
     """Storage value for a widget reference (write direction).
 
     ``bundled:x`` -> ``assets/feedback_sounds/x`` (the existing relative form),
-    ``external:/abs`` -> the native absolute path, ``None`` -> ``None``. Only
+    ``external:/abs`` -> the native absolute path, except below the client's
+    ``sounds/`` folder -> ``user:<relative>`` (movable), ``None`` -> ``None``. Only
     :data:`RUNTIME_SOUND_EXTENSIONS` are accepted.
     """
     if reference is None:
@@ -242,7 +289,8 @@ def reference_to_stored(reference: Optional[str]) -> Optional[str]:
         suffix = PurePosixPath(relative).suffix
     elif reference.startswith(_EXTERNAL):
         path = _external_path(reference[len(_EXTERNAL):])
-        stored = str(path)
+        relative = _user_relative(path, user_root or user_sound_root())
+        stored = _USER + relative if relative else str(path)
         suffix = path.suffix
     else:
         raise SoundPathError("Soundreferenz muss mit bundled: oder external: beginnen")
@@ -366,11 +414,11 @@ def check_sound_file(path: Path) -> SoundFileCheck:
 
 
 def inspect_sound_value(
-    value: Optional[str], *, resource_root: Path | None = None
+    value: Optional[str], *, resource_root: Path | None = None, user_root: Path | None = None
 ) -> SoundFileCheck:
     """Resolve a stored value or reference and check the one file it names."""
     try:
-        path = resolve_sound_value(value, resource_root=resource_root)
+        path = resolve_sound_value(value, resource_root=resource_root, user_root=user_root)
     except SoundPathError as exc:
         return SoundFileCheck(SoundFileStatus.INVALID_PATH, None, f"Ungültiger Soundpfad: {exc}.")
     if path is None:
@@ -841,13 +889,16 @@ class FeedbackSoundDraft:
         candidate.validate()
         return candidate
 
-    def widget_options(self, *, additional_paths: Iterable[str] = (),
+    def widget_options(self, *, additional_paths: Optional[Iterable[str]] = None,
                        volume: float | None = None) -> dict[str, Any]:
         """Constructor/configure() options for SoundSelectionWidget.
 
-        Only the packaged folder is scanned unless the host passes explicit
-        ``additional_paths``; only runtime-playable extensions are listed.
+        The packaged folder and (AP-FINAL-CONNECTION-R03) the client's own
+        ``sounds/`` folder are scanned recursively unless the host passes
+        explicit ``additional_paths``; only runtime-playable extensions are listed.
         """
+        if additional_paths is None:
+            additional_paths = (str(user_sound_root()),)
         options: dict[str, Any] = {
             "bundled_path": BUNDLED_SOUND_ROOT,
             "resource_root": str(self._root or package_resource_root()),
