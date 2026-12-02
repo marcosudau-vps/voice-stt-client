@@ -1,3 +1,13 @@
+## AP-FINAL-CONNECTION-R03 · Verbindungsdiagnostik, Konfiguration und Profile
+
+Status **REVIEW_REQUIRED** (Draft, wegen dokumentiertem RR-001-Risiko in der
+Profil­bestätigung). Der Portable-Build `2.0.0-dev-c5f5450` stammt vom sauberen
+Produktcommit `c5f5450765e47563dce25d9d1afa94072803967b` auf
+`feat/ap-final-connection-r03`. Reale Server­tests (870da33) und Frozen-Proben
+bestanden; manuelle Abnahme bleibt getrennt.
+Die [Qualifikation](docs/qualification/ap-final-connection-r03.md) verweist auf
+die Arbeitsakte `../arbeitsdateien/07_connection_config_architecture`.
+
 ## AP-FINAL-EVENT-R01 · Ereignisverarbeitung
 
 Status **READY_FOR_REVIEW** auf `work/v2-final-delivery`. Onedir, Windows-Setup,

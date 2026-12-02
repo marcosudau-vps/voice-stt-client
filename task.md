@@ -1,3 +1,16 @@
+## AP-FINAL-CONNECTION-R03 · Verbindungsdiagnostik, Konfiguration und Profile
+
+Status **REVIEW_REQUIRED** (Draft). Verbindungsdiagnose mit Fehlerursache und
+Fallback-Status in Übersicht und Einstellungen; Major-Datenlayout und strikte
+Konfigurationshierarchie; URL-gebundene Serverprofile; optionaler Fallback;
+Client/Server-Einstellungsbereiche. Produktcommit `c5f5450` auf
+`feat/ap-final-connection-r03` (Basis `f72aad3`). Vollsuite: 1.783 Tests ohne
+Fehler; reale V2-Tests 66/66 Schritte; Portable-EXE
+`2.0.0-dev-c5f5450` frozen-qualifiziert. Offenes Architektur­risiko RR-001
+(Profil­bestätigung) und manuelle Abnahme bleiben Review-Punkte.
+[Qualifikation](docs/qualification/ap-final-connection-r03.md). Die lokale
+Arbeitsakte liegt in `../arbeitsdateien/07_connection_config_architecture`.
+
 ## AP-FINAL-EVENT-R01 · Ereignisverarbeitung
 
 Status **READY_FOR_REVIEW**. EV-01 bis EV-04 sind auf dem Lieferbranch
