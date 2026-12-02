@@ -160,6 +160,7 @@ class SettingsPage(QWidget):
         self.session = SettingsSession(self.catalog.tree, self.adapters, operation_timeout=SESSION_TIMEOUT,
                                        parent=self)
         self.session.register_action("show_logs", self._show_logs)
+        self.session.register_action("open_sounds_folder", self._open_sounds_folder)
         self.session.register_action("admin_use_saved_key", self._use_saved_key)
         self.session.state_changed.connect(lambda _id: self._emit_dirty())
 
@@ -371,6 +372,19 @@ class SettingsPage(QWidget):
     def _show_logs(self, _params) -> ActionResult:
         self.logs_requested.emit()
         return ActionResult(True, "Logansicht angefordert.")
+
+    def _open_sounds_folder(self, _params) -> ActionResult:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from voice_stt_client.core.feedback_sound_editing import user_sound_root
+        folder = user_sound_root()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return ActionResult(False, f"Soundordner nicht verfügbar: {folder}")
+        opened = QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+        return ActionResult(bool(opened), f"Soundordner: {folder}" if opened
+                            else f"Soundordner konnte nicht geöffnet werden: {folder}")
 
     def _use_saved_key(self, _params) -> ActionResult:
         started = self.session.authenticate(ADMIN_AREA, {"key": SecretValue(SAVED_KEY)})

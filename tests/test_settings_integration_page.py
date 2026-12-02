@@ -18,8 +18,11 @@ WARNING = "activation.segmentWatchdogWarningMs"
 REFRESH = "activation.segmentWatchdogRefreshMs"
 SECRET = "synthetic-admin-secret-4711"
 SHORT_SECRET = "mi"  # occurs inside "Admin" of the 401 message
-TABS = ("tab.connection", "tab.general", "tab.session", "tab.audio", "tab.appearance", "tab.feedback",
-        "tab.history", "tab.diagnostics", "tab.admin")
+# AP-FINAL-CONNECTION-R03 (WP9): two areas, element IDs unchanged.
+AREAS = {"area.client": ("tab.connection", "tab.general", "tab.hotkeys", "tab.audio", "tab.appearance",
+                         "tab.feedback", "tab.history", "tab.diagnostics"),
+         "area.server": ("tab.session", "tab.admin")}
+TABS = tuple(tab for tabs in AREAS.values() for tab in tabs)
 
 
 class PageCase(ChildQtCase):
@@ -99,10 +102,13 @@ class PageCase(ChildQtCase):
 class StructureTests(PageCase):
     with_core = False
 
-    def test_catalog_has_nine_tabs_every_binding_and_no_error_diagnostics(self):
+    def test_catalog_has_client_server_areas_every_binding_and_no_error_diagnostics(self):
         from dynamic_settings import Severity
         root = self.session.tree.root
-        self.assertEqual(tuple(child.id for child in root.children), TABS)
+        self.assertEqual(tuple(child.id for child in root.children), tuple(AREAS))
+        self.assertEqual([child.label for child in root.children], ["Client", "Server"])
+        for area in root.children:
+            self.assertEqual(tuple(child.id for child in area.children), AREAS[area.id])
         bindings = self.page.catalog.bindings["entries"]
         for entry_id in bindings:
             self.assertIn(entry_id, self.session.tree.by_id, entry_id)

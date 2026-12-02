@@ -81,6 +81,7 @@ LEGACY_ACTIONS = {
     "audio_devices": "V2DesktopApplication: dynamische Audiogeräteliste",
     "led_reconnect": "SettingsDialog/Geräte: ReSpeaker neu verbinden",
     "show_logs": "SettingsDialog/Logging: Logs anzeigen",
+    "open_sounds_folder": "AP-FINAL-CONNECTION-R03: Soundordner öffnen",
     "clear_diagnostics": "SettingsDialog/Logging: Diagnosehistorie löschen",
     "reconnect_server": "V2DesktopApplication.reconnect_server",
     "test_server_candidate": "AP-04A V2CoreBridge.test_server_candidate",
@@ -116,12 +117,23 @@ class SourceItem:
     writable: str  # human readable write rule (no value)
 
 
+CONNECTION_DEFINITIONS = (
+    # AP-FINAL-CONNECTION-R03 (WP8): the only local server.* preference; the
+    # address itself changes through the connection widget's explicit apply.
+    SettingDefinition(
+        "server.connection_fallback", "Connection Fallback",
+        "Nach wiederholten Fehlern einmalig weitere konfigurierte Adressen (Kommandozeile, Umgebung, "
+        "gespeichert, mitgeliefert, Standard) testen. Nie unverschlüsselt statt wss, nie gespeichert.",
+        SettingType.BOOLEAN, "Verbindung", "Verbindungsverhalten", 0),
+)
+
+
 def local_definitions() -> tuple[SettingDefinition, ...]:
     """Local DSW definitions for the V2 desktop composition."""
     return tuple(
         definition for definition in ALL_SETTING_DEFINITIONS
         if definition.show_in_dialog and not definition.path.startswith(V1_ONLY_PREFIXES)
-    ) + OVERLAY_DEFINITIONS
+    ) + OVERLAY_DEFINITIONS + CONNECTION_DEFINITIONS
 
 
 def control_fields() -> tuple[str, ...]:

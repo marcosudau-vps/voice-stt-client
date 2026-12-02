@@ -14,7 +14,7 @@ Usage (from the repository root, project venv)::
     .venv\\Scripts\\python scripts\\settings_integration_smoke.py --interactive
     .venv\\Scripts\\python scripts\\settings_integration_smoke.py --screenshots <folder>
 
-``--screenshots`` walks all nine main tabs with representative sub tabs and
+``--screenshots`` walks both areas (Client/Server, AP-FINAL-CONNECTION-R03) with representative sub tabs and
 states (locked/unlocked admin, draft, pending, error, sound and LED
 embedding), saves PNGs plus ``smoke_summary.json`` and exits 0 only when
 every step succeeded.
@@ -109,7 +109,7 @@ def run_screenshots(app, folder: Path) -> int:
         primary = session.state("control.primary_key").display
         session.edit("control.secondary_key", primary)
         report = submit()
-        shot(2, "allgemein_hotkey_fehler", "tab.general", "doppelt belegter Hotkey abgelehnt")
+        shot(2, "hotkeys_fehler", "tab.hotkeys", "doppelt belegter Hotkey abgelehnt")
         step("duplicate hotkey rejected", not report.ok and not core.saved, summary=report.summary())
         session.discard_all()
 
@@ -128,11 +128,11 @@ def run_screenshots(app, folder: Path) -> int:
 
         # 6 Erscheinungsbild: local apply error (host refuses) -> visible error.
         host.apply_mode = "fail"
-        session.edit("local.overlay.opacity", 0.55)
+        session.edit("local.v2_overlay.appearance.panel_opacity", 0.55)
         report = submit()
         shot(6, "erscheinungsbild_fehler", "tab.appearance", "lokale Übernahme fehlgeschlagen, Entwurf bleibt")
-        step("local apply failure not applied", report.results["local.overlay.opacity"].status.name == "REJECTED"
-             and host.config.overlay.opacity != 0.55, **state("local.overlay.opacity"))
+        step("local apply failure not applied", report.results["local.v2_overlay.appearance.panel_opacity"].status.name == "REJECTED"
+             and host.config.v2_overlay.appearance["panel_opacity"] != 0.55, **state("local.v2_overlay.appearance.panel_opacity"))
         host.apply_mode = "ok"
         session.discard_all()
 
@@ -169,6 +169,27 @@ def run_screenshots(app, folder: Path) -> int:
         shot(12, "admin_entsperrt_entwurf", "admin.timing", "entsperrt, Serverdefault-Entwurf")
         session.discard_all()
         shot(13, "admin_spaeter", "admin.later", "noch freizugebende Facetten ehrlich gekennzeichnet")
+
+        # 14-17 AP-FINAL-CONNECTION-R03: source, fallback toggle, server profile, sounds folder.
+        source = str(session.state("info.config_source").display)
+        step("configuration source shown", "Adresse aus:" in source, text=source[:160])
+        session.edit("local.server.connection_fallback", True)
+        report = submit()
+        shot(14, "r03_verbindung_quelle_fallback", "connection.behavior", "Konfigurationsquelle, Fallback-Schalter")
+        step("fallback toggle applied locally", report.ok and host.config.server.connection_fallback is True,
+             summary=report.summary())
+        shot(15, "r03_sitzung_serverprofil", "session.trigger", "aktives Serverprofil, serverseitige Trigger")
+        step("server profile identified", "Server:" in str(session.state("info.profile_status").display),
+             text=str(session.state("info.profile_status").display)[:160])
+        from unittest import mock
+        opened = []
+        with mock.patch("PySide6.QtGui.QDesktopServices.openUrl",
+                        side_effect=lambda url: opened.append(url.toLocalFile()) or True):
+            started = session.trigger("action.open_sounds_folder")
+            pump(app, lambda: not session.action_state("action.open_sounds_folder").busy, 5)
+        shot(16, "r03_feedback_soundordner", "feedback.sound.cues", "Soundordner öffnen, eigene Sounds")
+        step("sounds folder opened", started and len(opened) == 1, folder=opened[:1])
+        shot(17, "r03_bereiche_client", "tab.connection", "Hauptbereiche Client / Server")
 
         texts = [repr(session.values()), repr(page.lease.view), repr(core.http.calls)]
         step("no secret in state", all(SECRET not in text for text in texts))

@@ -77,6 +77,34 @@ def candidate_url(value: Any) -> tuple[str, str]:
     return f"{parts.scheme}://{parts.netloc}", parts.path
 
 
+SOURCE_TEXT = {
+    "default": "interne Standardadresse",
+    "packaged": "mitgelieferte Konfiguration",
+    "persistent": "gespeicherte Benutzereinstellung",
+    "user": "ausdrückliche Benutzeränderung (gespeichert)",
+    "env": "Umgebungsvariable VOICESTT_CLIENT_CONFIG (nur diese Laufzeit)",
+    "cli": "Kommandozeile (nur diese Laufzeit)",
+}
+
+
+def config_source_text(config) -> str:
+    """Where the effective address comes from, and what is stored (no secrets)."""
+    try:
+        source = config.setting_source("server", "url")
+    except Exception:
+        source = "default"
+    parts = [f"Adresse aus: {SOURCE_TEXT.get(source, source)}"]
+    layers = getattr(config, "layers", None)
+    if layers is not None and source in ("env", "cli"):
+        stored = layers.value_in("persistent", ("server", "url"))
+        parts.append(f"gespeichert bleibt: {stored}" if stored else "keine Adresse gespeichert")
+    path = getattr(config, "_config_source_path", None)
+    if path:
+        parts.append(f"Konfigurationsdatei: {path}")
+    parts.append("Connection Fallback: " + ("ein" if config.server.connection_fallback else "aus"))
+    return " · ".join(parts)
+
+
 class ConnectionAdapter(PageAdapter):
     def __init__(self, coordinator, host, *, decide: Callable, on_switched: Optional[Callable[[Any], None]] = None):
         super().__init__("connection", coordinator)
@@ -90,10 +118,12 @@ class ConnectionAdapter(PageAdapter):
             self._runtime_context = context
 
     def refresh(self, config, *, emit: bool = True) -> None:
-        self.publish([self.make_report("target", effective=split_server_url(config.server.url))], emit=emit)
+        self.publish([self.make_report("target", effective=split_server_url(config.server.url)),
+                      self.make_report("source", effective=config_source_text(config))], emit=emit)
 
     def describe(self):
-        return AdapterDescription(keys={"target": KeyMeta("connection", writable=True)}, complete=True)
+        return AdapterDescription(keys={"target": KeyMeta("connection", writable=True),
+                                        "source": KeyMeta("string", writable=False)}, complete=True)
 
     def write(self, changes):
         # Only the explicit actions change the connection.

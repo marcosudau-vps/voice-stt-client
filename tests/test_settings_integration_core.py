@@ -67,7 +67,9 @@ class InventoryTests(unittest.TestCase):
             f"v2_overlay.appearance.{name}" for name in FIELD_SPECS
         }
         self.assertEqual({path for path in refs["local"] if path.startswith("v2_overlay.")}, overlay)
-        self.assertEqual(len(refs["local"] - overlay), 27)
+        # AP-FINAL-CONNECTION-R03: + server.connection_fallback (WP8).
+        self.assertEqual(len(refs["local"] - overlay), 28)
+        self.assertIn("server.connection_fallback", refs["local"])
         from voice_stt_client.core.v2_overlay_config import OVERLAY_PREFERENCES
         for name, spec in FIELD_SPECS.items():
             saved = OVERLAY_PREFERENCES[name]
@@ -79,7 +81,10 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(refs["admin"], set(SERVER_DEFAULT_KEYS))
         self.assertEqual(refs["connection"], {"server.url"})
         self.assertTrue(set(inventory.FEEDBACK_LOCAL_PATHS) <= refs["local"])
-        self.assertFalse(any(path.startswith(inventory.V1_ONLY_PREFIXES) for path in refs["local"]))
+        # The only server.* local preference is the R03 fallback toggle; the
+        # address itself stays with the connection widget (refs["connection"]).
+        self.assertEqual({path for path in refs["local"] if path.startswith(inventory.V1_ONLY_PREFIXES)},
+                         {"server.connection_fallback"})
         for key in SESSION_KEYS:
             self.assertTrue(key in NA_KEYS or key in UNSUPPORTED_SESSION or key in SUPPRESSION_KEYS
                             or key == "wakeWord.selection", key)
@@ -351,7 +356,7 @@ class ChildRunnerNamingTests(unittest.TestCase):
                  "def flat(s):\n"
                  "    for t in s:\n"
                  "        yield from (flat(t) if isinstance(t, unittest.TestSuite) else [t])\n"
-                 "cases = [t for t in flat(suite) if t.id().endswith('test_catalog_has_nine_tabs_every_binding_and_no_error_diagnostics')]\n"
+                 "cases = [t for t in flat(suite) if t.id().endswith('test_catalog_has_client_server_areas_every_binding_and_no_error_diagnostics')]\n"
                  "assert len(cases) == 1 and not cases[0].id().startswith('tests.'), [t.id() for t in cases]\n"
                  "result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(cases))\n"
                  "sys.exit(0 if result.wasSuccessful() and result.testsRun == 1 else 1)\n")

@@ -1429,6 +1429,46 @@
         "kind": "action",
         "ref": "models_unload"
       }
+    },
+    "local.server.connection_fallback": {
+      "type": "setting",
+      "adapter": "local",
+      "key": "server.connection_fallback",
+      "source": {
+        "kind": "local",
+        "ref": "server.connection_fallback"
+      }
+    },
+    "info.config_source": {
+      "type": "info",
+      "label": "Konfigurationsquelle",
+      "source": {
+        "value": {
+          "adapter": "connection",
+          "key": "source"
+        }
+      }
+    },
+    "info.profile_status": {
+      "type": "info",
+      "label": "Serverprofil",
+      "source": {
+        "value": {
+          "adapter": "profile",
+          "key": "status.profile"
+        }
+      }
+    },
+    "action.open_sounds_folder": {
+      "type": "action",
+      "label": "Soundordner öffnen",
+      "action": {
+        "name": "open_sounds_folder"
+      },
+      "source": {
+        "kind": "action",
+        "ref": "open_sounds_folder"
+      }
     }
   },
   "implicit": {
