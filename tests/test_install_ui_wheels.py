@@ -128,7 +128,18 @@ class UiWheelsMainTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("SHA-256", err)
 
-    def test_secret_url_never_echoed(self):
+    def test_secret_handling_empty_counts_as_unset_and_never_echoed(self):
+        with mock.patch.dict("os.environ", {"EX_A": ""}):
+            with mock.patch.object(ui, "WHEELS", [
+                    ("a-1-py3-none-any.whl", hashlib.sha256(b"AAA").hexdigest(), "a", "1", "EX_A")]):
+                with mock.patch.object(ui, "public_wheel_url",
+                                        side_effect=LookupError("not published")) as pub:
+                    with mock.patch.object(ui, "download", side_effect=AssertionError("must not run")):
+                        code, out, err = run_main(ui, [])
+        self.assertEqual(code, 1)
+        pub.assert_called_once()
+        self.assertIn("public PyPI", err)
+        self.assertNotIn("configured wheel URL", err)
         secret = "https://user:pass@private.example/wheelhouse/a.whl"
         with mock.patch.dict("os.environ", {"EX_A": secret}):
             with mock.patch.object(ui, "WHEELS", [

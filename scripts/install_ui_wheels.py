@@ -58,7 +58,9 @@ def main():
                 if args.wheelhouse:
                     content = (args.wheelhouse / filename).read_bytes()
                 else:
-                    secret = None if args.public_check else os.environ.get(variable)
+                    # Empty secrets count as unset (GitHub passes missing
+                    # secrets as empty strings); the label must match reality.
+                    secret = None if args.public_check else (os.environ.get(variable) or None)
                     # The source kind is named, never the secret URL itself.
                     origin = 'public PyPI' if secret is None else 'the configured wheel URL'
                     content = download(secret or public_wheel_url(package, version, filename, digest))
