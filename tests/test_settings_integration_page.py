@@ -133,6 +133,9 @@ class StructureTests(PageCase):
 
     def test_without_core_profile_and_admin_are_unavailable_and_local_stays_usable(self):
         self.pump(lambda: self.state("control.primary_key").status is self.Status.UNAVAILABLE)
+        # Status and message arrive on separate bindings; await both (R04:
+        # seen once as "Wird geladen" under full-suite load).
+        self.pump(lambda: "nicht" in self.state("control.primary_key").message)
         self.assertIn("nicht", self.state("control.primary_key").message)
         self.assertIs(self.state("admin.activation.followupTimeoutMs").status, self.Status.UNAVAILABLE)
         self.assertIs(self.state("local.v2_overlay.appearance.panel_opacity").status, self.Status.CLEAN)
