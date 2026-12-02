@@ -123,19 +123,12 @@ class TranscriptHistoryManager:
                 self._load_from_db()
 
     def _resolve_db_path(self) -> Path:
-        """Use the common user data directory while preserving old histories.
+        """``<major home>/data/transcript_history.db`` -- nothing else.
 
-        The layout is resolved at call time (environment as of now); portable
-        mode has no legacy candidates at all.
+        The layout is resolved at call time (environment as of now). There is
+        no fallback to V1 or historical locations (AP-FINAL-CONNECTION-R03).
         """
-        layout = data_paths.runtime_layout()
-        new_path = layout.home / "data" / "transcript_history.db"
-        if new_path.exists():
-            return new_path
-        for legacy_path in layout.legacy_history_paths:
-            if legacy_path.exists():
-                return legacy_path
-        return new_path
+        return data_paths.runtime_layout().history_path
 
     def _get_connection(self) -> sqlite3.Connection:
         """Get a short-lived SQLite connection configured with constraints."""

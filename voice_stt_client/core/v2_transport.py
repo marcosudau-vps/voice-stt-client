@@ -32,7 +32,8 @@ from .v2_connection_diagnosis import (
 from .version import __version__, __commit__
 
 
-DEFAULT_V2_URL = "wss://stt.voice.marcosudau.com/ws/v2"
+# The single default lives in core/config.py (AP-FINAL-CONNECTION-R03, §63).
+from .config import DEFAULT_SERVER_URL as DEFAULT_V2_URL  # noqa: E402
 # Import once per process, shared by all transport objects and reconnects.
 CLIENT_RUN_ID = p.new_id()
 _UPGRADE_STATUS_ERRORS = (InvalidStatus,) + tuple(

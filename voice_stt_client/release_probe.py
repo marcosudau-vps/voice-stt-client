@@ -428,7 +428,7 @@ def run_probe(output: Path | None = None, server_url: str | None = None):
         from voice_stt_client.ui.app_identity import application_icon, application_icon_path
         icon = application_icon()
         # Reports, never creates: the probe must not touch a user data location.
-        distribution = dict(variant=LAYOUT.variant, dataHome=str(LAYOUT.home),
+        distribution = dict(variant=LAYOUT.variant, major=LAYOUT.major, dataHome=str(LAYOUT.home),
             dataHomeExists=LAYOUT.home.exists(), executable=str(Path(sys.executable).resolve()),
             credentialPrefix=LAYOUT.credential_prefix,
             iconSha256=hashlib.sha256(application_icon_path().read_bytes()).hexdigest(),

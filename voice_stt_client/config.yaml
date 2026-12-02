@@ -1,6 +1,7 @@
+# Mitgelieferte Standardadresse (Ebene 2). Die Health-Adresse wird zentral aus
+# der WebSocket-Adresse abgeleitet (wss -> https, Pfad /health).
 server:
-  url: wss://stt.voice.marcosudau.com/ws/v2
-  health_url: https://stt.voice.marcosudau.com/health
+  url: wss://voice-stt-server.marcosudau.com/ws/v2
   reconnect_min_delay: 0.5
   reconnect_max_delay: 30.0
   reconnect_jitter: 0.3
@@ -10,6 +11,8 @@ server:
   start_confirmation_timeout: 10.0
   hello_timeout: 5.0
   ready_timeout: 180.0
+  # Optionaler Verbindungsfallback auf weitere konfigurierte Adressen (aus).
+  connection_fallback: false
 
 # Zuverlässiger, sessiongebundener SQLite-first-Eventstream. Der Zugriffstoken
 # kommt ausschließlich aus hello.logAccess und wird nie hier gespeichert.

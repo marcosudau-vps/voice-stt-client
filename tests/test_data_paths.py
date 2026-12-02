@@ -1,4 +1,5 @@
-"""AP-FINAL-DELIVERY: one data path resolution for source, installed and portable.
+"""AP-FINAL-DELIVERY / AP-FINAL-CONNECTION-R03: one data path resolution for
+source, installed and portable, separated by the application's major version.
 
 Unit cases use synthetic executables in temporary folders only. The child
 process case runs the real config/history/cursor/credential/Qt-settings code
@@ -58,28 +59,56 @@ class VariantMarkerTests(unittest.TestCase):
 
 
 class LayoutTests(unittest.TestCase):
-    def test_installed_is_exactly_the_established_layout(self):
+    def test_installed_uses_the_major_folder_below_the_client_root(self):
         env = {"LOCALAPPDATA": r"C:\L"}
         home = Path(r"C:\Users\u")
-        installed = d.resolve_layout("installed", environ=env, home=home)
-        source = d.resolve_layout("source", environ=env, home=home)
-        self.assertEqual(installed.home, home / ".voice-stt" / "client")
-        self.assertEqual(installed.config_path, home / ".voice-stt" / "client" / "config.yaml")
-        self.assertEqual(installed.legacy_config_path, Path(r"C:\L") / "RealtimeSTT Client" / "config.yaml")
-        self.assertEqual(installed.legacy_history_paths, (Path(r"C:\L") / "RealtimeSTT_Client" / "transcript_history.db",))
-        self.assertEqual(installed.cursor_path, Path(r"C:\L") / "RealtimeSTT Client" / "event_cursor.json")
-        self.assertIsNone(installed.qt_settings_dir)
+        installed = d.resolve_layout("installed", environ=env, home=home, major=2)
+        source = d.resolve_layout("source", environ=env, home=home, major=2)
+        root = home / ".voice-stt" / "client"
+        self.assertEqual(installed.root, root)
+        self.assertEqual(installed.home, root / "v2")
+        self.assertEqual(installed.config_path, root / "v2" / "config.yaml")
+        self.assertEqual(installed.history_path, root / "v2" / "data" / "transcript_history.db")
+        self.assertEqual(installed.cursor_path, root / "v2" / "data" / "event_cursor.json")
+        self.assertEqual(installed.logs_dir, root / "v2" / "logs")
+        self.assertEqual(installed.observability_db, root / "v2" / "logs" / "observability.sqlite3")
+        self.assertEqual(installed.sounds_dir, root / "v2" / "sounds")
+        self.assertEqual(installed.qt_settings_dir, root / "v2" / "qt-settings")
+        self.assertEqual(installed.server_profiles_dir, root / "v2" / "server_profiles")
+        self.assertIsNone(installed.runtime_config_path)
         self.assertEqual(installed.credential_prefix, "VoiceSTTClient/v2/admin/")
+        # Nothing in the layout points to %LOCALAPPDATA% or a server folder.
+        for value in installed.inventory().values():
+            self.assertNotIn(r"C:\L", str(value))
+            self.assertNotIn(os.sep + "server" + os.sep, str(value))
+            self.assertFalse(str(value).endswith(os.sep + "server"))
         self.assertEqual({k: v for k, v in vars(installed).items() if k != "variant"},
                          {k: v for k, v in vars(source).items() if k != "variant"})
 
-    def test_installed_keeps_environment_overrides(self):
-        layout = d.resolve_layout("installed", environ={"VOICESTT_CLIENT_HOME": r"D:\h", "VOICESTT_CLIENT_CONFIG": r"D:\c.yaml"},
-                                  home=Path(r"C:\Users\u"))
-        self.assertEqual(layout.home, Path(r"D:\h"))
-        self.assertEqual(layout.config_path, Path(r"D:\c.yaml"))
-        self.assertEqual(layout.legacy_history_paths, ())
-        self.assertEqual(layout.cursor_path, Path(r"D:\h") / "data" / "event_cursor.json")
+    def test_major_is_derived_from_the_application_version(self):
+        from voice_stt_client.core.version import __version__
+        self.assertEqual(d.client_major(), int(__version__.split(".")[0]))
+        self.assertEqual(d.client_major("2.0.0"), 2)
+        self.assertEqual(d.client_major("3.1.4"), 3)
+        for invalid in ("", "x.1", "0.9.0"):
+            with self.assertRaises(d.DataPathError, msg=invalid):
+                d.client_major(invalid)
+        layout = d.resolve_layout("installed", environ={}, home=Path(r"C:\Users\u"), major=3)
+        self.assertEqual(layout.home, Path(r"C:\Users\u") / ".voice-stt" / "client" / "v3")
+        self.assertEqual(d.LAYOUT.major, d.client_major())
+
+    def test_client_home_names_the_parent_and_config_is_a_temporary_override(self):
+        layout = d.resolve_layout("installed", environ={"VOICESTT_CLIENT_HOME": r"D:\h",
+                                                        "VOICESTT_CLIENT_CONFIG": r"D:\c.yaml"},
+                                  home=Path(r"C:\Users\u"), major=2)
+        self.assertEqual(layout.root, Path(r"D:\h"))
+        self.assertEqual(layout.home, Path(r"D:\h") / "v2")
+        # The persistent configuration stays in the major folder; the ENV file
+        # is only the temporary layer-4 override.
+        self.assertEqual(layout.config_path, Path(r"D:\h") / "v2" / "config.yaml")
+        self.assertEqual(layout.runtime_config_path, Path(r"D:\c.yaml"))
+        self.assertEqual(layout.cursor_path, Path(r"D:\h") / "v2" / "data" / "event_cursor.json")
+        self.assertEqual(set(d.ENVIRONMENT_VARIABLES), {"VOICESTT_CLIENT_HOME", "VOICESTT_CLIENT_CONFIG"})
 
     def test_portable_lives_beside_the_started_exe_only(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -92,10 +121,12 @@ class LayoutTests(unittest.TestCase):
             data = exe_dir.resolve() / "Data"
             self.assertEqual(layout.home, data)
             self.assertEqual(layout.config_path, data / "config.yaml")
-            self.assertIsNone(layout.legacy_config_path)
-            self.assertEqual(layout.legacy_history_paths, ())
+            self.assertIsNone(layout.runtime_config_path)
             self.assertEqual(layout.cursor_path, data / "data" / "event_cursor.json")
             self.assertEqual(layout.qt_settings_dir, data / "qt-settings")
+            self.assertEqual(layout.sounds_dir, data / "sounds")
+            self.assertEqual(layout.server_profiles_dir, data / "server_profiles")
+            self.assertEqual(layout.observability_db, data / "logs" / "observability.sqlite3")
             self.assertEqual(layout.credential_prefix, "VoiceSTTClient/v2/portable/admin/")
             self.assertNotIn("nope", repr(layout))
             self.assertFalse(layout.home.exists())  # resolution alone creates nothing
@@ -126,23 +157,59 @@ class LayoutTests(unittest.TestCase):
         self.assertFalse(prefixes["portable"].startswith(prefixes["installed"]))
 
 
-class EnsureDataHomeTests(unittest.TestCase):
-    def test_creates_and_probes_data(self):
-        with tempfile.TemporaryDirectory() as folder:
-            layout = d.resolve_layout("portable", executable=str(Path(folder) / "x.exe"), environ={})
-            self.assertEqual(d.ensure_data_home(layout), layout.home)
-            self.assertTrue(layout.home.is_dir())
-            self.assertEqual(list(layout.home.iterdir()), [])  # probe removed
+class InitializeDataLayoutTests(unittest.TestCase):
+    def test_creates_every_category_folder_and_leaves_them_empty(self):
+        for variant in ("portable", "installed"):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as folder:
+                layout = d.resolve_layout(variant, executable=str(Path(folder) / "x.exe"),
+                                          environ={"VOICESTT_CLIENT_HOME": str(Path(folder) / "root")}, major=2)
+                created = d.initialize_data_layout(layout)
+                self.assertEqual(set(created), set(layout.directories))
+                for name in d.SUBDIRECTORIES:
+                    self.assertTrue((layout.home / name).is_dir(), name)
+                    self.assertEqual(list((layout.home / name).iterdir()), [])  # probe removed
+                self.assertEqual(sorted(p.name for p in layout.home.iterdir()), sorted(d.SUBDIRECTORIES))
+                # Idempotent: a second start creates nothing and changes nothing.
+                self.assertEqual(d.initialize_data_layout(layout), ())
+                self.assertEqual(d.ensure_data_home(layout), layout.home)
 
-    def test_unusable_location_stops_without_fallback(self):
+    def test_v1_root_content_is_never_touched(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "client"
+            v1 = {"config.yaml": b"server:\n  url: ws://v1.example/ws/transcribe\n",
+                  "data/transcript_history.db": b"v1-history", "logs/client.log": b"v1-log",
+                  "observability.sqlite3": b"v1-obs"}
+            for relative, content in v1.items():
+                (root / relative).parent.mkdir(parents=True, exist_ok=True)
+                (root / relative).write_bytes(content)
+            before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in root.rglob("*") if p.is_file()}
+            layout = d.resolve_layout("installed", environ={"VOICESTT_CLIENT_HOME": str(root)}, major=2)
+            d.initialize_data_layout(layout)
+            after = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in root.rglob("*")
+                     if p.is_file() and not p.is_relative_to(root / "v2")}
+            self.assertEqual(after, before)
+            self.assertTrue((root / "v2" / "data").is_dir())
+
+    def test_unusable_location_stops_without_fallback_and_names_the_path(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "Data").write_text("a file blocks the folder", encoding="utf-8")
             layout = d.resolve_layout("portable", executable=str(root / "x.exe"), environ={})
             with self.assertRaises(d.DataPathError) as caught:
-                d.ensure_data_home(layout)
-            self.assertIn("nicht beschreibbar", str(caught.exception))
+                d.initialize_data_layout(layout)
+            self.assertIn(str(layout.home), str(caught.exception))
+            self.assertEqual(caught.exception.path, layout.home)
             self.assertEqual(sorted(p.name for p in root.iterdir()), ["Data"])
+
+    def test_blocked_category_folder_is_reported_by_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            layout = d.resolve_layout("installed", environ={"VOICESTT_CLIENT_HOME": str(Path(folder))}, major=2)
+            layout.home.mkdir(parents=True)
+            (layout.home / "logs").write_text("blocked", encoding="utf-8")
+            with self.assertRaises(d.DataPathError) as caught:
+                d.initialize_data_layout(layout)
+            self.assertEqual(caught.exception.path, layout.home / "logs")
+            self.assertIn(str(layout.home / "logs"), str(caught.exception))
 
     def test_existing_files_named_like_the_probe_are_never_touched(self):
         # R01-C: a foreign file with the former fixed probe name blocked the
@@ -154,7 +221,8 @@ class EnsureDataHomeTests(unittest.TestCase):
             for name, text in foreign.items():
                 (layout.home / name).write_text(text, encoding="utf-8")
             self.assertEqual(d.ensure_data_home(layout), layout.home)
-            self.assertEqual({p.name: p.read_text(encoding="utf-8") for p in layout.home.iterdir()}, foreign)
+            self.assertEqual({p.name: p.read_text(encoding="utf-8") for p in layout.home.iterdir() if p.is_file()},
+                             foreign)
 
     def test_failed_probe_reports_and_leaves_existing_data_unchanged(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -181,12 +249,6 @@ class EnsureDataHomeTests(unittest.TestCase):
                     d.ensure_data_home(layout)
             self.assertEqual([p.name for p in layout.home.iterdir()], [".write-probe"])
             self.assertEqual((layout.home / ".write-probe").read_text(encoding="utf-8"), "fremder Inhalt")
-
-    def test_established_layout_is_not_created_up_front(self):
-        with tempfile.TemporaryDirectory() as folder:
-            layout = d.resolve_layout("installed", environ={"VOICESTT_CLIENT_HOME": str(Path(folder) / "h")})
-            self.assertEqual(d.ensure_data_home(layout), layout.home)
-            self.assertFalse(layout.home.exists())
 
 
 PORTABLE_CHILD = textwrap.dedent(r"""
@@ -253,6 +315,8 @@ class PortableChildProcessTests(unittest.TestCase):
                 self.assertTrue(Path(value).resolve().is_relative_to(data), (name, value))
             self.assertTrue((data / "config.yaml").is_file())
             self.assertTrue((data / "data" / "transcript_history.db").is_file())
+            for name in d.SUBDIRECTORIES:
+                self.assertTrue((data / name).is_dir(), name)
             self.assertTrue(Path(paths["qt"]).is_file())
             self.assertEqual({p: p.read_bytes() for p in bait_local.rglob("*") if p.is_file()}, before)
             self.assertFalse(bait_home.exists())
@@ -279,23 +343,27 @@ class DataLayoutProbeTests(unittest.TestCase):
             self.assertEqual(written["variant"], "source")
             self.assertEqual(reread["overlayOpacity"], 0.37)
             self.assertEqual(reread["historyProbeEntries"], 1)
-            home = (root / "home").resolve()
-            for key in ("configPath", "historyDb", "cursorPath", "logDir"):
+            home = (root / "home" / f"v{d.client_major()}").resolve()
+            self.assertEqual(Path(reread["dataHome"]).resolve(), home)
+            for key in ("configPath", "historyDb", "cursorPath", "logDir", "observabilityDb", "qtSettings"):
                 self.assertTrue(Path(reread[key]).resolve().is_relative_to(home), (key, reread[key]))
+            self.assertTrue(all(reread["directoriesExist"].values()))
             self.assertEqual(reread["environmentOverrides"], ["VOICESTT_CLIENT_HOME"])
-            # Source/installed keep registry QSettings, which the probe never writes.
-            self.assertEqual(reread["qtSettingsFormat"], "NativeFormat")
-            self.assertIsNone(reread["qtProbeValue"])
+            # Every variant keeps Qt metadata as INI in qt-settings (no registry).
+            self.assertEqual(reread["qtSettingsFormat"], "IniFormat")
+            self.assertEqual(reread["qtProbeValue"], "source")
+            self.assertFalse((root / "home" / "config.yaml").exists())
 
 
 class SourceDefaultsTests(unittest.TestCase):
-    def test_source_defaults_unchanged(self):
+    def test_source_defaults_use_the_major_home_without_legacy_fallbacks(self):
         from voice_stt_client.core import config
         self.assertEqual(config.DEFAULT_USER_DATA_DIR, d.LAYOUT.home)
-        self.assertIsNotNone(config.LEGACY_USER_CONFIG_PATH)
+        self.assertEqual(config.DEFAULT_LOG_DIR, d.LAYOUT.logs_dir)
+        self.assertFalse(hasattr(config, "LEGACY_USER_CONFIG_PATH"))
         with patch.dict(os.environ, {"VOICESTT_CLIENT_HOME": "", "LOCALAPPDATA": r"C:\L"}):
-            layout = d.resolve_layout("source", home=Path(r"C:\Users\u"))
-        self.assertEqual(layout.home, Path(r"C:\Users\u") / ".voice-stt" / "client")
+            layout = d.resolve_layout("source", home=Path(r"C:\Users\u"), major=2)
+        self.assertEqual(layout.home, Path(r"C:\Users\u") / ".voice-stt" / "client" / "v2")
 
 
 if __name__ == "__main__":

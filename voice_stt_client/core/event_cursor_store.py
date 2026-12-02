@@ -49,7 +49,7 @@ class EventCursorStore:
     def __init__(self, path: Optional[Path] = None):
         if path is None:
             # Resolved now, so a VOICESTT_CLIENT_HOME set after import still wins
-            # (installed/source); portable always uses Data/data/.
+            # (installed/source: <root>/v<major>/data/); portable Data/data/.
             path = data_paths.runtime_layout().cursor_path
         self.path = Path(path)
         self._lock = threading.RLock()

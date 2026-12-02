@@ -26,10 +26,9 @@ def application_icon() -> QIcon:
 
 
 def configure_qt_settings_storage(layout: DataLayout = LAYOUT) -> None:
-    """Portable keeps Qt metadata (window geometry, log view, credential flags)
-    as INI in ``Data``; source/installed keep the native per-user registry."""
-    if layout.qt_settings_dir is None:
-        return
+    """Qt metadata (window geometry, log view, credential flags) is INI in the
+    ``qt-settings`` category folder of the major home for every variant
+    (AP-FINAL-CONNECTION-R03); the registry is no longer used."""
     layout.qt_settings_dir.mkdir(parents=True, exist_ok=True)
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(layout.qt_settings_dir))
