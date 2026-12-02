@@ -68,6 +68,8 @@ class SettingsUIView:
     pause: PauseView
     # Admin engine/model facet: only a verified lease ever carries a snapshot.
     models: ModelsView | None = None
+    # AP-FINAL-CONNECTION-R03: server profile provenance and fallbacks.
+    profile_origin: Mapping | None = None
 
 
 class SettingsUISession:
@@ -79,7 +81,7 @@ class SettingsUISession:
     never invents a successful save when the port is missing.
     """
     def __init__(self, settings, controls, mirror_connection, *, credential_store=None,
-                 persist_profile=None, wait_timeout=30):
+                 persist_profile=None, wait_timeout=30, confirm_profile=None):
         if settings.session is not controls.session or controls.mirror_connection is not mirror_connection:
             raise ValueError("settings UI services must share one transport and mirror")
         if not 0 < wait_timeout <= 300:
@@ -88,6 +90,9 @@ class SettingsUISession:
         self.origin = settings.http.origin
         self.store = credential_store or CredentialStore()
         self.persist_profile = persist_profile
+        # Called with the binding after the server confirmed a session apply
+        # on the same connection; persists the URL-bound server profile.
+        self.confirm_profile = confirm_profile
         self.wait_timeout = wait_timeout
         self.active = True
         self._key = None
@@ -146,7 +151,8 @@ class SettingsUISession:
             self.settings.last_metadata_error,
             freeze(view.trigger.get("configured", {}) if ready else {}),
             tuple(view.effective_settings.get("wakeWord.selection", ())) if ready else (),
-            ready, self.controls.pause_view, self._models_view(generation))
+            ready, self.controls.pause_view, self._models_view(generation),
+            freeze(self.settings.profile_origin.as_view()) if getattr(self.settings, "profile_origin", None) else None)
 
     def _models_view(self, generation):
         if self._key is None or self._verified_generation != generation:
@@ -435,8 +441,12 @@ class SettingsUISession:
             self._guard(context.generation)
             if not reconnect:
                 if self.settings.session.is_ready:
+                    binding = self.settings.session.binding
                     await self.settings.apply_session()
                     self._guard(context.generation)
+                    if self.confirm_profile is not None:
+                        await self.confirm_profile(binding)
+                        self._guard(context.generation)
                 return self.view()
             if choice == ApplyChoice.DEFER or current.session_id is None:
                 return self.view()

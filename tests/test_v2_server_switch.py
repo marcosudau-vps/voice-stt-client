@@ -37,9 +37,9 @@ from tests.test_v2_transport import close_error
 from tests.test_text_injector import MockInjectionBackend
 
 
-URL_A = 'wss://stt.voice.marcosudau.com/ws/v2'
+URL_A = 'wss://voice-stt-server.marcosudau.com/ws/v2'  # AP-FINAL-CONNECTION-R03: new default (WP10)
 URL_B = 'wss://b.voice-stt.test:8443/ws/v2'
-ORIGIN_A, ORIGIN_B = 'https://stt.voice.marcosudau.com', 'https://b.voice-stt.test:8443'
+ORIGIN_A, ORIGIN_B = 'https://voice-stt-server.marcosudau.com', 'https://b.voice-stt.test:8443'
 SECRET = 'synthetic-admin-key-A'
 COMMIT_A, COMMIT_B = 'a' * 40, 'b' * 40
 INSTANCE_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
@@ -257,7 +257,7 @@ class Candidate(unittest.TestCase):
             with self.subTest(route=route), self.assertRaises(SettingsError) as caught:
                 normalize_server_candidate('wss://example.com', route)
             self.assertEqual(caught.exception.code, code)
-        self.assertTrue(same_endpoint('wss://STT.voice.marcosudau.com:443/ws/v2', URL_A))
+        self.assertTrue(same_endpoint('wss://VOICE-STT-Server.marcosudau.com:443/ws/v2', URL_A))
         self.assertFalse(same_endpoint(URL_A, URL_B))
 
     def test_probe_routes_are_get_only_and_keyless(self):
@@ -343,7 +343,13 @@ class Probe(Harness):
         self.assertIsNone(result.identity['serverInstanceId'])
         self.assertEqual(result.identity['serverCommit'], COMMIT_B)
 
-    async def test_nontransferable_profile_values_are_listed_not_changed(self):
+    async def test_foreign_profile_values_are_not_transferred_to_b(self):
+        """AP-FINAL-CONNECTION-R03 (WP7): A's session values never reach B.
+
+        Before R03 A's profile was carried to B and the probe listed the
+        values B cannot accept. Now an unknown B gets its server defaults;
+        A's values stay untouched and nothing is stored for B.
+        """
         r, _ = await self.start(profile=V2Profile(manual=True, wake_word=True, wake_word_ids=['hey_jarvis'],
                                                   desired_settings={KEY: 4000}))
         b = self.world.b.http
@@ -353,13 +359,9 @@ class Probe(Harness):
                 entry['constraints'] = dict(entry['constraints'], max=3000)
         profile = deepcopy(r.settings.profile)
         result = await r.test_server_candidate(URL_B)
-        self.assertEqual((result.success, result.status, result.live, result.ready),
-                         (False, 'profile_repair_required', True, True))
-        self.assertIn(('wakeWord.selection', 'wake_selection_not_canonical'), result.repairs)
-        self.assertIn((KEY, 'out_of_range'), result.repairs)
-        switched = await r.switch_server(URL_B, context=r.server_switch_context())
-        self.assertEqual((switched.success, switched.status), (False, 'profile_repair_required'))
-        self.assertEqual(switched.repairs, result.repairs)
+        self.assertEqual((result.success, result.status, result.live, result.ready), (True, 'ready', True, True))
+        self.assertEqual(result.profile_source, 'server_default')
+        self.assertFalse(result.repairs)
         self.assertEqual(r.settings.profile, profile)
         self.assertEqual(r.session.config.url, URL_A)
         self.assertEqual(self.world.b.sockets, [])
@@ -386,7 +388,8 @@ class Switch(Harness):
         self.assertEqual((r.config.server.url, r.config.server.health_url), (URL_B, ORIGIN_B + '/health'))
         persisted = self.persisted()
         self.assertEqual((persisted.server.url, persisted.server.health_url), (URL_B, ORIGIN_B + '/health'))
-        self.assertEqual(persisted.v2_profile['manual'], True)
+        # Session values live in the server profile, never in config.yaml (WP7).
+        self.assertNotIn('manual', persisted.v2_profile or {})
         # Other local preferences survive unchanged.
         self.assertEqual(persisted.overlay, r.config.overlay)
         self.assertEqual(persisted.history.persistent.db_path, r.config.history.persistent.db_path)
@@ -409,7 +412,7 @@ class Switch(Harness):
     async def test_same_server_is_plain_reconnect(self):
         r, _ = await self.start()
         generation = r.session.generation
-        result = await r.switch_server('wss://STT.voice.marcosudau.com:443', context=r.server_switch_context())
+        result = await r.switch_server('wss://VOICE-STT-Server.marcosudau.com:443', context=r.server_switch_context())
         self.assertEqual((result.success, result.status), (True, 'same_server'))
         await until(lambda: r.is_ready and r.session.generation > generation)
         self.assertEqual(r.session.config.url, URL_A)

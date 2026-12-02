@@ -207,10 +207,14 @@ class Migration(unittest.TestCase):
             loaded = AppConfig.load(path)
             self.assertEqual(loaded.audio.device, 4)
             self.assertTrue(loaded.clipboard.restore_previous)
-            self.assertEqual(loaded.v2_profile["wake_word_ids"], profile.wake_word_ids)
+            self.assertEqual(profile.wake_word_ids, ["hey_jarvis"])
+            # AP-FINAL-CONNECTION-R03 (WP7): server-bound session values are not
+            # part of the persistent configuration; they are ignored on load
+            # and never written back (the server profile owns them).
+            self.assertNotIn("wake_word_ids", loaded.v2_profile)
             self.assertNotIn("runtimeSuppression", json.dumps(loaded.v2_profile))
             loaded.save_user()
-            self.assertEqual(AppConfig.load(path).v2_profile["wake_word_ids"], ["hey_jarvis"])
+            self.assertEqual(path.read_bytes(), first)
 
     def test_write_failure_leaves_original_and_backup(self):
         with tempfile.TemporaryDirectory() as folder:

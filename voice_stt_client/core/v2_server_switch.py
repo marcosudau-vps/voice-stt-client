@@ -133,6 +133,9 @@ class ServerProbeResult(CommandResult):
     same_endpoint: bool = False
     handshake_verified: bool = False
     diagnosis: ConnectionIssue | None = None
+    # AP-FINAL-CONNECTION-R03: the candidate's own profile (stored/defaults).
+    profile_source: Optional[str] = None
+    profile_fallbacks: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -196,10 +199,16 @@ def _repairs(profile, schema, requested, catalog):
 
 
 async def probe_server_candidate(http, candidate: ServerCandidate, profile, *, current_url=None,
-                                 timeout=PROBE_TIMEOUT) -> ServerProbeResult:
-    """Bounded public reads of one candidate. Mutates nothing but ``http``."""
+                                 timeout=PROBE_TIMEOUT, origin=None) -> ServerProbeResult:
+    """Bounded public reads of one candidate. Mutates nothing but ``http``.
+
+    ``origin`` (ProfileOrigin) describes the candidate's own profile: a stored
+    profile or the server defaults are checked leniently (fallbacks are
+    reported, nothing blocks); a temporary wish or user value strictly.
+    """
     base = dict(candidate=candidate.url, origin=candidate.origin,
-                same_endpoint=current_url is not None and same_endpoint(current_url, candidate.url))
+                same_endpoint=current_url is not None and same_endpoint(current_url, candidate.url),
+                profile_source=origin.source if origin is not None else None)
     state = dict(base)
 
     def result(success, status, error=None):
@@ -241,7 +250,14 @@ async def probe_server_candidate(http, candidate: ServerCandidate, profile, *, c
         state["identity"] = p._freeze(identity)
         state.update(server_settings_revision=revision, catalog_revision=parsed.revision,
                      wake_backend=requested.get("wakeWord.inferenceBackend"))
-        repairs = _repairs(profile, definitions, requested, parsed)
+        checked = profile
+        if origin is not None and origin.lenient:
+            from .server_profiles import resolve_session_profile, session_part
+            stored = origin.stored if origin.stored is not None else session_part(profile)
+            used, fallbacks = resolve_session_profile(stored, definitions, requested, parsed)
+            checked = type(profile)(**{**deepcopy(profile.__dict__), **used})
+            state["profile_fallbacks"] = tuple(p._freeze(item.as_dict()) for item in fallbacks)
+        repairs = _repairs(checked, definitions, requested, parsed)
         if repairs:
             state["repairs"] = repairs
             return result(False, "profile_repair_required", "profile_repair_required")

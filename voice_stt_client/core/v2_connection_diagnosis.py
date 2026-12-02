@@ -1,6 +1,10 @@
 """Safe evidence from the public V2 connection and admission checks."""
 from dataclasses import dataclass
 from enum import StrEnum
+import errno
+import socket
+import ssl
+from urllib.error import URLError
 
 from . import protocol_v2 as p
 from .server_metadata import BuildIdentity, build_identity
@@ -51,6 +55,67 @@ class ConnectionFailure(Exception):
     def __init__(self, issue: ConnectionIssue, *, can_retry=True, capacity=False):
         super().__init__(issue.code)
         self.issue, self.can_retry, self.capacity = issue, can_retry, capacity
+
+
+# AP-FINAL-CONNECTION-R03 (WP1): distinguishable network failure classes.
+NETWORK_CODES = ("dns_resolution_failed", "connection_refused", "network_unreachable", "host_unreachable",
+                 "connection_reset", "connection_timeout", "tls_verification_failed", "tls_handshake_failed",
+                 "network_lost")
+_UNREACHABLE_NET = {getattr(errno, "ENETUNREACH", 101), 10051, 101}
+_UNREACHABLE_HOST = {getattr(errno, "EHOSTUNREACH", 113), 10065, 113}
+_REFUSED = {getattr(errno, "ECONNREFUSED", 111), 10061, 111}
+_RESET = {getattr(errno, "ECONNRESET", 104), getattr(errno, "ECONNABORTED", 103), 10053, 10054}
+
+
+def classify_network_error(error) -> str:
+    """A safe code for a connection-level exception (no host, path or text).
+
+    ``dns_resolution_failed``, ``connection_refused``, ``network_unreachable``,
+    ``host_unreachable``, ``connection_reset``, ``connection_timeout``,
+    ``tls_verification_failed``, ``tls_handshake_failed`` or ``network_lost``.
+    """
+    seen = 0
+    while error is not None and seen < 6:
+        seen += 1
+        if isinstance(error, URLError) and error.reason is not error:
+            error = error.reason
+            continue
+        if isinstance(error, ssl.SSLCertVerificationError):
+            return "tls_verification_failed"
+        if isinstance(error, ssl.SSLError):
+            return "tls_handshake_failed"
+        if isinstance(error, socket.gaierror):
+            return "dns_resolution_failed"
+        if isinstance(error, (TimeoutError, socket.timeout)):
+            return "connection_timeout"
+        if isinstance(error, ConnectionRefusedError):
+            return "connection_refused"
+        if isinstance(error, (ConnectionResetError, ConnectionAbortedError)):
+            return "connection_reset"
+        if isinstance(error, OSError):
+            number = error.errno if error.errno is not None else getattr(error, "winerror", None)
+            if getattr(error, "winerror", None) is not None:
+                number = error.winerror
+            if number in _REFUSED:
+                return "connection_refused"
+            if number in _UNREACHABLE_NET:
+                return "network_unreachable"
+            if number in _UNREACHABLE_HOST:
+                return "host_unreachable"
+            if number in _RESET:
+                return "connection_reset"
+        cause = getattr(error, "__cause__", None) or getattr(error, "__context__", None)
+        if cause is None or cause is error:
+            break
+        error = cause
+    return "network_lost"
+
+
+def network_failure(check, error, *, route=None):
+    """ConnectionFailure for a connection-level exception (retryable)."""
+    code = classify_network_error(error)
+    severity = (ConnectionSeverity.ERROR if code == "tls_verification_failed" else ConnectionSeverity.TEMPORARY)
+    return ConnectionFailure(ConnectionIssue(check, code, severity, route=route))
 
 
 def http_failure(check, status, *, route=None):

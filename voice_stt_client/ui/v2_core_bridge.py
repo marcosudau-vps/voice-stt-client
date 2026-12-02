@@ -64,8 +64,9 @@ class V2CoreBridge(CoreBridge):
     async def _persist_candidate(self, prepare, payload):
         token, candidate, old = await self._qt(prepare, payload)
         saved = False
+        receipt = None
         try:
-            await asyncio.to_thread(candidate.save_user)
+            receipt = await asyncio.to_thread(candidate.save_user)
             saved = True
             await self._qt('profile_commit', (token, candidate))
             self.config = deepcopy(candidate)
@@ -74,7 +75,12 @@ class V2CoreBridge(CoreBridge):
         except BaseException:
             try:
                 if saved:
-                    await asyncio.to_thread(old.save_user)
+                    # Undo exactly this change set (AP-FINAL-CONNECTION-R03);
+                    # an unlayered configuration keeps the full rewrite.
+                    if receipt is not None:
+                        await asyncio.to_thread(candidate.revert_user, receipt)
+                    else:
+                        await asyncio.to_thread(old.save_user)
             finally:
                 await self._qt('profile_rollback', token)
             raise

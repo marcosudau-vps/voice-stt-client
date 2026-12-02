@@ -140,7 +140,7 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
     async def start(self, *, profile=None, socket=None, http=None, config=None):
         socket = socket or RuntimeSocket()
         http = http or FakeHTTP()
-        http.origin = 'https://stt.voice.marcosudau.com'
+        http.origin = 'https://voice-stt-server.marcosudau.com'
         async def connector(*args, **kwargs): return socket
         backend = MockInjectionBackend()
         config = config or config_in(self.folder.name, profile)
@@ -351,7 +351,8 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(r.is_ready)
         self.assertEqual(path.with_name(path.name+'.pre-v2.bak').read_bytes(), original)
         loaded = AppConfig.load(path)
-        self.assertEqual(loaded.v2_profile['desired_settings'], {})
+        # WP7: only the local profile part belongs to config.yaml.
+        self.assertNotIn('desired_settings', loaded.v2_profile)
         self.assertFalse(loaded.overlay.enabled)
         self.assertTrue(loaded.server.url.endswith('/ws/v2'))
 
@@ -401,7 +402,7 @@ class QtRuntime(unittest.TestCase):
         config = config_in(self.folder.name)
         def factory(cfg):
             self.socket = RuntimeSocket()
-            http = FakeHTTP(); http.origin = 'https://stt.voice.marcosudau.com'
+            http = FakeHTTP(); http.origin = 'https://voice-stt-server.marcosudau.com'
             async def connector(*a, **kw): return self.socket
             self.runtime = V2Runtime(cfg, http=http, connector=connector, backend=self.backend,
                 observability=self.ingress)

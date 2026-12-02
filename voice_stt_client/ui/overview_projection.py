@@ -6,9 +6,10 @@ from voice_stt_client.core.protocol_v2 import InputPhase
 from voice_stt_client.core.server_metadata import BuildIdentity, ModelEvidence, ModelHealth, ModelLane
 from voice_stt_client.core.v2_feedback import FeedbackSnapshot
 from voice_stt_client.core.v2_runtime import RuntimeView
+from voice_stt_client.core.connection_fallback import SOURCE_LABELS
 
 from .overview_state import Indicator, OverviewState, Tone
-from .connection_presentation import connection_indicator, issue_details
+from .connection_presentation import CHECKS, connection_indicator, issue_details, issue_explanation
 
 
 PHASES = {
@@ -52,6 +53,27 @@ def _model(lane: ModelLane, report: ModelHealth) -> Indicator:
     if lane.shared_with_final:
         detail += "\nGemeinsam mit Final"
     return Indicator(title, detail, Tone.SUCCESS if confirmed else Tone.NEUTRAL)
+
+
+FALLBACK_STATES = {
+    "preferred": "bereit (bevorzugte Adresse aktiv)",
+    "probing": "prüft Ersatzadressen",
+    "active": "Ersatzverbindung aktiv",
+    "exhausted": "keine Ersatzadresse erreichbar",
+    "disabled": "aus",
+}
+
+
+def _problem(issue) -> str:
+    """Last error with the failed check and a plain explanation (WP1)."""
+    lines = [issue_details(issue)]
+    check = getattr(issue.check, "value", issue.check)
+    if check in CHECKS:
+        lines.append(f"Fehlgeschlagene Prüfung · {CHECKS[check]}")
+    explanation = issue_explanation(issue)
+    if explanation:
+        lines.append(explanation)
+    return "\n".join(lines)
 
 
 def _configured(value: bool | None, detail: str = "") -> Indicator:
@@ -160,16 +182,28 @@ def project_overview(view: RuntimeView | None, client: ClientOverviewInputs,
     transport = connection_indicator(view)
     endpoints = [transport.detail]
     if view.connection is not None:
-        endpoints.append(f"Konfiguriert · {view.configured_endpoint or 'Adresse ungültig'}")
+        source = SOURCE_LABELS.get(view.server_url_source or "", "")
+        configured = view.configured_endpoint or 'Adresse ungültig'
+        endpoints.append(f"Konfiguriert · {configured}" + (f" ({source})" if source else ""))
+        if view.persisted_endpoint and view.persisted_endpoint != view.configured_endpoint:
+            endpoints.append(f"Gespeichert · {view.persisted_endpoint}")
         if view.attempted_endpoint:
             endpoints.append(f"Versucht · {view.attempted_endpoint}")
         if view.confirmed_endpoint:
             endpoints.append(f"Bestätigt · {view.confirmed_endpoint}")
+        endpoints.append("Automatische Wiederverbindung · "
+                         + ("aktiv" if view.connection.state != "blocked" else "angehalten (Einstellungen prüfen)"))
+        fallback = view.fallback or {}
+        if fallback.get("enabled") or fallback.get("state") == "active":
+            endpoints.append("Verbindungsfallback · " + FALLBACK_STATES.get(fallback.get("state"), "aktiviert")
+                             + (f" über {fallback['active']['label']}" if fallback.get("active") else ""))
+        else:
+            endpoints.append("Verbindungsfallback · aus")
     elif view.endpoint:
         endpoints.append(view.endpoint)
     transport = replace(transport, detail="\n".join(filter(None, endpoints)))
     issue = view.connection_issue
-    problem = issue_details(issue) if issue else None
+    problem = _problem(issue) if issue else None
     latest = view.connection.latest_issue if view.connection else None
     if latest and latest != issue:
         problem = "\n".join(filter(None, (problem, f"Letzter Versuch · {issue_details(latest)}")))

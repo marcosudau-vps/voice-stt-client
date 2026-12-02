@@ -25,6 +25,7 @@ from .v2_transport import V2TransportState
 from .server_metadata import build_identity
 from .v2_connection_diagnosis import (
     ConnectionCheck as Check, ConnectionFailure, ConnectionIssue, ConnectionSeverity as Severity, http_failure,
+    classify_network_error,
 )
 
 
@@ -181,11 +182,16 @@ class SettingsHTTP:
             raise
         except (URLError, OSError, ValueError, IncompleteRead) as error:
             cause = error.reason if isinstance(error, URLError) else error
+            # AP-FINAL-CONNECTION-R03: keep the stable code, carry the class.
+            network = classify_network_error(error) if isinstance(error, (URLError, OSError)) else "network_lost"
+            issue = ConnectionIssue(Check.METADATA, network, Severity.ERROR
+                                    if network == "tls_verification_failed" else Severity.TEMPORARY)
             if isinstance(cause, ssl.SSLCertVerificationError):
-                raise SettingsError("http_tls_verification_failed") from None
+                raise SettingsError("http_tls_verification_failed", issue=issue) from None
             if method == "GET" and isinstance(cause, TimeoutError):
-                raise SettingsError("http_timeout") from None
-            raise SettingsError("http_outcome_unknown" if method != "GET" else "http_unavailable") from None
+                raise SettingsError("http_timeout", issue=issue) from None
+            raise SettingsError("http_outcome_unknown" if method != "GET" else "http_unavailable",
+                                issue=issue) from None
 
 
 @dataclass(frozen=True)
@@ -216,12 +222,18 @@ async def read_public_connection_data(http, path, *, optional=False):
     except TimeoutError:
         raise ConnectionFailure(ConnectionIssue(Check.METADATA, "connection_timeout", Severity.TEMPORARY,
                                                 route=path)) from None
-    except OSError:
-        raise ConnectionFailure(ConnectionIssue(Check.METADATA, "network_lost", Severity.TEMPORARY,
+    except OSError as error:
+        code = classify_network_error(error)
+        raise ConnectionFailure(ConnectionIssue(Check.METADATA, code, Severity.ERROR if code ==
+                                                "tls_verification_failed" else Severity.TEMPORARY,
                                                 route=path)) from None
     except SettingsError as error:
         code, severity = _READ_FAILURES.get(error.code, ("invalid_metadata", Severity.ERROR))
         detail = error.code if error.code in _READ_FAILURES else None
+        if (error.issue is not None and error.code in ("http_unavailable", "http_timeout")
+                and error.issue.code not in ("network_lost",)):
+            # Same severity class, finer cause (DNS, refused, unreachable ...).
+            code = error.issue.code
         status = error.status
         raise ConnectionFailure(ConnectionIssue(Check.METADATA, code, severity,
             http_status=status if type(status) is int and 100 <= status <= 599 else None,
@@ -447,6 +459,9 @@ class SettingsService:
         if type(snapshot_timeout) not in (float, int) or not math.isfinite(snapshot_timeout) or snapshot_timeout <= 0:
             raise SettingsError("invalid_snapshot_timeout")
         self.session, self.profile = session, profile
+        # AP-FINAL-CONNECTION-R03: provenance of the session part (server
+        # profile, server defaults, temporary wish or explicit user change).
+        self.profile_origin = None
         if http is None:
             try:
                 http = SettingsHTTP(session.config.url)
@@ -618,6 +633,16 @@ class SettingsService:
         await self.load_metadata(preflight=True)
         session.confirm_preflight_metadata()
         profile = self.profile
+        origin = self.profile_origin
+        if origin is not None and origin.lenient:
+            # Stored profile or server defaults: validate against *this*
+            # server; unusable values fall back per parameter/group and are
+            # reported. The stored original stays unchanged.
+            from .server_profiles import resolve_session_profile, session_part
+            base = origin.stored if origin.stored is not None else session_part(profile)
+            used, fallbacks = resolve_session_profile(base, self.schema, self.server_requested, self.catalog)
+            profile = V2Profile(**{**deepcopy(profile.__dict__), **used})
+            self.profile_origin = replace(origin, fallbacks=fallbacks)
         try:
             profile = migrate_profile({"v2_profile": profile.__dict__}, self.catalog)
             profile.require_ready()
@@ -872,7 +897,7 @@ class SettingsService:
                     raise SettingsError("admin_check_not_no_change")
                 return revision
 
-    async def rebind_origin(self, http, profile):
+    async def rebind_origin(self, http, profile, origin=None):
         """Bind a stopped transport's settings authority to another origin.
 
         Waits for in-flight metadata loads and admin transactions of the old
@@ -888,6 +913,7 @@ class SettingsService:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             self.http, self.profile = http, deepcopy(profile)
+            self.profile_origin = origin
             self.schema, self.server_revision = {}, None
             self._server_values_scope = None
             self._admission_identity = None
