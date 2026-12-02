@@ -392,6 +392,12 @@ class V2Runtime:
             return
         if self._pending_session == pending:
             self._pending_session = None
+        if self._current_key() != key or self.session.generation != binding.generation:
+            # A switch/rebind happened during the save: A's file is correct,
+            # but the active origin now belongs to the new endpoint.
+            self._observe.audit('client.settings.server_profile_saved', details=dict(keys=len(keys), stale=True),
+                                session_id=binding.session_id, generation=binding.generation)
+            return
         self.settings.profile_origin = ProfileOrigin(key, 'stored', p._freeze(session), None, 'stored')
         self._observe.audit('client.settings.server_profile_saved', details=dict(keys=len(keys)),
                             session_id=binding.session_id, generation=binding.generation)
