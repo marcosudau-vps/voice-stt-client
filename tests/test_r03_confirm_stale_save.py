@@ -18,7 +18,9 @@ from voice_stt_client.core.server_profiles import (
     ProfileOrigin,
     ServerProfileStore,
     endpoint_key,
+    server_default_session,
 )
+from voice_stt_client.core.settings_service import ProfileApplyIntent
 from voice_stt_client.core.v2_profile import V2Profile
 from voice_stt_client.core.v2_runtime import V2Runtime
 
@@ -36,6 +38,7 @@ def make_runtime(store):
     runtime._profile_revision = 0
     runtime._persisted_profile_revisions = {}
     runtime._profile_lock = asyncio.Lock()
+    runtime._transactions = set()
     runtime._profile_save_error = None
     runtime.session = SimpleNamespace(config=SimpleNamespace(url=URL_A), generation=5,
                                       binding=None)
@@ -62,11 +65,16 @@ def make_binding(generation=5, url=URL_A):
     )
 
 
-def make_record(url, confirmed, generation=5, revision=7):
+def make_record(runtime, url, confirmed, generation=5, revision=7):
     return SimpleNamespace(
         generation=generation, session_id="s1", url=url,
         settings_revision=revision, base_revision=revision - 1,
-        confirmed=p._freeze(confirmed), requested=p._freeze(confirmed))
+        confirmed=p._freeze(confirmed), requested=p._freeze(confirmed),
+        profile_intent=ProfileApplyIntent(
+            tuple(runtime._pending_profile.get(endpoint_key(url), {}).values()),
+            p._freeze(server_default_session(runtime.settings.schema)), p._freeze({})),
+        configured_trigger=p._freeze(runtime.mirror.mirror.view.trigger["configured"]),
+        wake_selection=tuple(runtime.mirror.mirror.view.effective_settings["wakeWord.selection"]))
 
 
 class GatedStore:
@@ -97,7 +105,7 @@ class StaleSaveTests(unittest.IsolatedAsyncioTestCase):
             runtime._mark_session_change({("desired", "session.timeout_ms"): p._freeze(6300)})
 
             task = asyncio.create_task(runtime._confirm_session(
-                make_binding(), make_record(URL_A, {"session.timeout_ms": 6300})))
+                make_binding(), make_record(runtime, URL_A, {"session.timeout_ms": 6300})))
             self.assertTrue(
                 await asyncio.to_thread(runtime.profile_store.entered_save.wait, 30)
             )
@@ -130,14 +138,14 @@ class OverlappingConfirmTests(unittest.IsolatedAsyncioTestCase):
             runtime.profile_store.proceed_save.set()
             runtime._mark_session_change({("desired", "session.timeout_ms"): p._freeze(6300)})
             await runtime._confirm_session(
-                make_binding(), make_record(URL_A, {"session.timeout_ms": 6300}))
+                make_binding(), make_record(runtime, URL_A, {"session.timeout_ms": 6300}))
             self.assertEqual(
                 dict(real.load(URL_A).profile.session["desired_settings"])["session.timeout_ms"], 6300)
             # A second wish confirmed afterwards is merged, not lost.
             runtime.settings.profile.desired_settings["session.followup_ms"] = 1200
             runtime._mark_session_change({("desired", "session.followup_ms"): p._freeze(1200)})
             await runtime._confirm_session(
-                make_binding(), make_record(URL_A, {"session.followup_ms": 1200}, revision=8))
+                make_binding(), make_record(runtime, URL_A, {"session.followup_ms": 1200}, revision=8))
             desired = dict(real.load(URL_A).profile.session["desired_settings"])
             self.assertEqual(desired["session.timeout_ms"], 6300)
             self.assertEqual(desired["session.followup_ms"], 1200)
@@ -153,9 +161,9 @@ class OverlappingConfirmTests(unittest.IsolatedAsyncioTestCase):
             runtime.profile_store.proceed_save.set()
             runtime._mark_session_change({("desired", "session.timeout_ms"): p._freeze(6300)})
             await runtime._confirm_session(
-                make_binding(), make_record(URL_A, {"session.timeout_ms": 6300}))
+                make_binding(), make_record(runtime, URL_A, {"session.timeout_ms": 6300}))
             runtime._mark_session_change({("desired", "session.timeout_ms"): p._freeze(6400)})
-            await runtime._confirm_session(make_binding(), make_record(URL_A, {}))
+            await runtime._confirm_session(make_binding(), make_record(runtime, URL_A, {}))
             self.assertEqual(
                 dict(real.load(URL_A).profile.session["desired_settings"])["session.timeout_ms"], 6300)
             self.assertIn(KEY_A, runtime._pending_profile)

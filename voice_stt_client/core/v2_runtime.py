@@ -35,7 +35,7 @@ from .connection_fallback import (ADMISSION_TIMEOUT, COOLDOWN_SECONDS, FAILURE_T
 from .server_profiles import (PROFILE_RESET, PROFILE_SESSION_KEYS, TRIGGER_FIELDS, ConfirmationReceipt,
     ProfileOrigin, ProfileWish, ServerProfileError, ServerProfileStore, default_session, endpoint_key,
     pending_field, server_default_session)
-from .settings_service import SettingsService, SettingsHTTP, SettingsError
+from .settings_service import ProfileApplyIntent, SettingsService, SettingsHTTP, SettingsError
 from .settings_ui_service import ApplyChoice, SettingsUISession, apply_context
 from .text_injector import TextInjectionQueue, CtypesWindowsInjectionBackend
 from .v2_controls import ControlConfig, ControlIntent, ControlSlot
@@ -229,6 +229,7 @@ class V2Runtime:
         self.mirror = V2MirrorConnection(self.session)
         profile, origin = self._profile_for(tc.url, profile, initial=True)
         self.settings = SettingsService(self.session, profile, http=http)
+        self.settings.capture_profile_intent = self._capture_profile_intent
         self.settings.profile_origin = origin
         self.settings.on_report = self._settings_report
         self._model_scope = self._model_health = self._model_task = None
@@ -385,105 +386,113 @@ class V2Runtime:
         self.settings.profile_origin = (replace(origin, source='user', fallbacks=()) if origin is not None
                                         else ProfileOrigin(key, 'user'))
 
-    def _build_receipt(self, binding, record):
-        """Synchronous receipt from a verified apply record (RR-001).
-
-        Values come from the authoritative snapshot (NA_KEYS settings) and
-        the admission-scoped trigger wishes — never from a possibly mutated
-        profile. Returns None when nothing verifiable is pending.
-        """
-        if record is None:
+    def _capture_profile_intent(self, binding, profile):
+        """Freeze only explicit wishes belonging to this exact wire attempt."""
+        key = self._current_key()
+        if (key is None or self.session.binding is not binding
+                or self.session.generation != binding.generation):
             return None
-        if ((record.generation, record.session_id) != (binding.generation, binding.session_id)
+        slot = self._pending_profile.get(key)
+        if not slot:
+            return None
+        defaults = server_default_session(self.settings.schema)
+        wishes, resets = [], {}
+        for field, wish in slot.items():
+            value = self._wish_value(profile, field)
+            if value is PROFILE_RESET:
+                if wish.value is not PROFILE_RESET:
+                    continue
+                if isinstance(field, tuple) and field[1] in defaults['desired_settings']:
+                    resets[field[1]] = defaults['desired_settings'][field[1]]
+                else:
+                    continue
+            elif wish.value is PROFILE_RESET or value != wish.value:
+                continue
+            wishes.append(wish)
+        if not wishes:
+            return None
+        return ProfileApplyIntent(tuple(wishes), p._freeze(defaults), p._freeze(resets))
+
+    def _build_receipt(self, binding, record):
+        """Bind the verified snapshot to the revisions captured at send time."""
+        if (record is None or record.profile_intent is None
+                or (record.generation, record.session_id) != (binding.generation, binding.session_id)
                 or record.url is None):
             return None
         try:
             key = endpoint_key(record.url)
         except SettingsError:
             return None
-        slot = self._pending_profile.get(key)
-        if not slot:
-            return None
-        requested = dict(p._thaw(record.requested))
+        intent = record.profile_intent
+        requested = p._thaw(record.requested)
         changes = []
-        for name, value in dict(p._thaw(record.confirmed)).items():
-            field = ('desired', name)
-            wish = slot.get(field)
-            if wish is None:
-                continue
-            if wish.value is PROFILE_RESET or p._thaw(wish.value) != value:
-                # Superseded or unconfirmed: the authoritative value belongs
-                # to another revision. Never persist a foreign value under
-                # this revision, and never drop the newer pending wish.
-                continue
-            changes.append(ProfileWish(wish.revision, field, p._freeze(value)))
-        for field, wish in slot.items():
+        triggers = {}
+        for wish in intent.wishes:
+            field = wish.field
             if field in TRIGGER_FIELDS:
-                if self._trigger_admitted(binding, wish):
-                    changes.append(wish)
+                triggers[field] = wish
                 continue
-            if isinstance(field, tuple) and len(field) == 2 and field[0] == 'desired':
-                name = field[1]
-                if name in requested and wish.value is PROFILE_RESET:
-                    default = self._schema_default(name)
-                    if default is not None and requested[name] == default:
-                        changes.append(ProfileWish(wish.revision, field, p._freeze(default)))
-                elif name in requested and wish.value is not PROFILE_RESET:
-                    if p._thaw(wish.value) == requested[name] and all(
-                            c.field != field for c in changes):
-                        changes.append(wish)
+            if not isinstance(field, tuple) or len(field) != 2 or field[0] != 'desired':
+                continue
+            name = field[1]
+            if name not in requested:
+                continue
+            if wish.value is PROFILE_RESET:
+                if name in intent.reset_values and requested[name] == p._thaw(intent.reset_values[name]):
+                    changes.append(ProfileWish(wish.revision, field, p._freeze(requested[name])))
+            elif requested[name] == p._thaw(wish.value):
+                changes.append(ProfileWish(wish.revision, field, p._freeze(requested[name])))
+        # Trigger flags and validated selection are one indivisible group.
+        # Inactive wake selections are retained locally (Hello requires []
+        # when wake is disabled); only the active configuration is admitted.
+        if set(triggers) == set(TRIGGER_FIELDS):
+            configured = record.configured_trigger or {}
+            manual = triggers['manual'].value
+            wake = triggers['wake_word'].value
+            selection = tuple(p._thaw(triggers['wake_word_ids'].value))
+            if (configured.get('manual') == manual
+                    and configured.get('wakeWord') == wake
+                    and record.wake_selection == (selection if wake else ())
+                    and (manual or wake)):
+                changes.extend(triggers[field] for field in TRIGGER_FIELDS)
         if not changes:
             return None
         return ConfirmationReceipt(key, binding.generation, binding.session_id,
                                    record.settings_revision, tuple(changes))
 
-    def _trigger_admitted(self, binding, wish):
-        """True when the mirror shows this exact trigger admitted (RR-001).
-
-        The trigger group is confirmed only by an observed admission for the
-        receipt's own binding — never by re-reading the profile. A lagging
-        mirror leaves the wish pending (safe direction); the next bootstrap
-        re-evaluates it.
-        """
-        try:
-            view = self.mirror.mirror.view
-        except AttributeError:
-            return False
-        if ((view.generation, view.session_id) != (binding.generation, binding.session_id)):
-            return False
-        configured = (view.trigger or {}).get("configured", {})
-        selection = tuple((view.effective_settings or {}).get("wakeWord.selection", ()))
-        if wish.field == 'manual':
-            return configured.get("manual") == p._thaw(wish.value)
-        if wish.field == 'wake_word':
-            return configured.get("wakeWord") == p._thaw(wish.value)
-        if wish.field == 'wake_word_ids':
-            return tuple(p._thaw(wish.value)) == selection
-        return False
-
-    def _schema_default(self, name):
-        try:
-            return p._thaw(self.settings.schema[name].default_value)
-        except (KeyError, AttributeError, TypeError):
-            return None
-
     async def _confirm_session(self, binding, record=None):
-        """Persist exactly the receipt-confirmed changes for one endpoint.
+        """Finish a verified receipt even if its caller is cancelled.
 
-        The receipt carries verified values and exact revisions; the live
-        profile is never read here. Under the profile leaf lock the stored
-        state is loaded, only receipt fields newer than the last persisted
-        revision are merged, the file is saved atomically, and exactly the
-        saved revisions are dropped from pending. A switch/rebind during the
-        save still completes A's file correctly but never touches the new
-        endpoint's file or origin (extended stale guard: key, generation and
-        session binding must all match for the origin update).
+        A worker executing an atomic file write cannot be cancelled by
+        cancelling its asyncio waiter. Keep the leaf lock and bookkeeping
+        inside a separately owned task until the actual transaction ends.
         """
         if record is None or self.profile_store is None or binding is None:
             return
         receipt = self._build_receipt(binding, record)
         if receipt is None:
             return
+        defaults = record.profile_intent.defaults
+        identity = {name: binding.accepted.payload.get(name)
+                    for name in ('serverVersion', 'serverCommit', 'protocolVersion')}
+        task = asyncio.create_task(self._save_confirmed_receipt(receipt, binding, defaults, identity))
+        self._transactions.add(task)
+        try:
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                # A second cancellation must not release the worker/lock.
+                while not task.done():
+                    try:
+                        await asyncio.shield(task)
+                    except asyncio.CancelledError:
+                        continue
+                task.result()
+                raise
+        finally:
+            self._transactions.discard(task)
+
+    async def _save_confirmed_receipt(self, receipt, binding, defaults, identity):
         key = receipt.key
         async with self._profile_lock:
             try:
@@ -491,29 +500,26 @@ class V2Runtime:
             except (ServerProfileError, OSError, SettingsError) as error:
                 self._fail_profile_save(key, binding, getattr(error, 'code', type(error).__name__))
                 return
-            if load.status == 'stored':
-                session = p._thaw(load.profile.session)
-            else:
-                try:
-                    session = server_default_session(self.settings.schema)
-                except (SettingsError, ValueError, TypeError) as error:
-                    self._fail_profile_save(key, binding, getattr(error, 'code', type(error).__name__))
-                    return
-                session = deepcopy(session)
+            session = (p._thaw(load.profile.session) if load.status == 'stored'
+                       else p._thaw(defaults))
             saved = []
+            trigger_wishes = [wish for wish in receipt.changes if wish.field in TRIGGER_FIELDS]
+            # Never merge half of a trigger group, even for out-of-order receipts.
+            trigger_new = (len(trigger_wishes) == len(TRIGGER_FIELDS)
+                           and all(wish.revision > self._persisted_profile_revisions.get(
+                               (key, wish.field), -1) for wish in trigger_wishes))
             for wish in receipt.changes:
                 if wish.revision <= self._persisted_profile_revisions.get((key, wish.field), -1):
                     continue
-                current = self._pending_profile.get(key, {}).get(wish.field)
-                if current is None or current.revision != wish.revision:
+                if wish.field in TRIGGER_FIELDS and not trigger_new:
                     continue
+                # A newer *pending* wish cannot invalidate an already verified
+                # older receipt. Only a newer successfully persisted revision can.
                 self._merge_wish(session, wish)
                 saved.append(wish)
             if not saved:
                 self._drop_superseded(key, receipt)
                 return
-            identity = {name: binding.accepted.payload.get(name)
-                        for name in ('serverVersion', 'serverCommit', 'protocolVersion')}
             try:
                 await asyncio.to_thread(self.profile_store.save, key, session, server=identity)
             except (ServerProfileError, OSError, SettingsError) as error:
@@ -523,19 +529,12 @@ class V2Runtime:
                 self._persisted_profile_revisions[(key, wish.field)] = wish.revision
             self._drop_saved(key, saved)
             self._drop_superseded(key, receipt)
-            self._profile_save_error = None
-            if (self._current_key() != key or self.session.generation != binding.generation
-                    or (self.session.binding is not None
-                        and (self.session.binding.session_id, self.session.binding.generation)
-                        != (binding.session_id, binding.generation))):
-                # A switch/rebind happened during the save: A's file is
-                # correct, but the active origin belongs to the new endpoint.
+            if not self._active_profile_binding(key, binding):
                 self._observe.audit('client.settings.server_profile_saved', details=dict(keys=len(saved), stale=True),
                                     session_id=binding.session_id, generation=binding.generation)
                 return
+            self._profile_save_error = None
             if self._pending_profile.get(key):
-                # More wishes are still unconfirmed: honest origin, the file
-                # is only partially the confirmed state.
                 self._observe.audit('client.settings.server_profile_saved', details=dict(keys=len(saved), partial=True),
                                     session_id=binding.session_id, generation=binding.generation)
                 self._publish_safely()
@@ -545,6 +544,12 @@ class V2Runtime:
             self._observe.audit('client.settings.server_profile_saved', details=dict(keys=len(saved)),
                                 session_id=binding.session_id, generation=binding.generation)
             self._publish_safely()
+
+    def _active_profile_binding(self, key, binding):
+        active = self.session.binding
+        return (self._current_key() == key and self.session.generation == binding.generation
+                and (active is None or (active.session_id, active.generation)
+                     == (binding.session_id, binding.generation)))
 
     def _merge_wish(self, session, wish):
         """Apply one receipt wish to a loaded/default session set (RR-001)."""
@@ -591,8 +596,9 @@ class V2Runtime:
         self._observe.system('client.settings.server_profile_failed', details=dict(error=code))
         # Applied on the server, not stored locally: visible, localized,
         # no false success. The pending wishes stay for an explicit retry.
-        self._profile_save_error = code
-        self._publish_safely()
+        if self._active_profile_binding(key, binding):
+            self._profile_save_error = code
+            self._publish_safely()
 
     def _metadata_lost(self, _binding):
         if self._model_task is not None:
@@ -714,7 +720,7 @@ class V2Runtime:
     def _profile_migration_pending(self):
         return self.config.v2_profile is None or getattr(self.config, '_needs_profile_persist', False)
 
-    async def _persist(self, profile, *, explicit=True):
+    async def _persist(self, profile, *, explicit=True, session_fields=None):
         """Persist the local part; capture explicit session wishes (RR-001).
 
         Only an explicit UI candidate (explicit=True) creates pending wishes,
@@ -728,31 +734,25 @@ class V2Runtime:
             raise SettingsError('server_switch_in_progress')
         context = self.server_switch_context()
         origin = self.settings.http.origin
-        changed = self._session_changes(self.settings.profile, profile)
-        wishes = {field: self._wish_value(profile, field) for field in changed}
-        # The explicit candidate as a whole is the wish: every present
-        # session field is (re-)marked, so an explicit confirmation also
-        # covers memory/server skew the diff alone would miss. Removed keys
-        # stay RESET wishes from the diff above. Temporary CLI/ENV wishes
-        # never reach here (UI candidate only); migration uses explicit=False.
-        for plain in ('manual', 'wake_word', 'wake_word_ids'):
-            wishes.setdefault(plain, self._wish_value(profile, plain))
-        for name in profile.desired_settings:
-            wishes.setdefault(('desired', name), self._wish_value(profile, ('desired', name)))
-
         async def commit():
             async with self._apply_lock:
                 if self._switch_lock.locked():
                     raise SettingsError('server_switch_in_progress')
                 if self.server_switch_context() != context or self.settings.http.origin != origin:
                     raise SettingsError('apply_context_changed')
+                changed = self._session_changes(self.settings.profile, profile) if explicit else set()
+                if explicit and session_fields is not None:
+                    changed.update(session_fields)
+                if changed.intersection(TRIGGER_FIELDS):
+                    changed.update(TRIGGER_FIELDS)
+                wishes = {field: self._wish_value(profile, field) for field in changed}
                 # Local part (controls) into config.yaml as a change set; the
                 # session part waits for the server's confirmation.
                 value = self.persist_profile(deepcopy(profile))
                 if inspect.isawaitable(value):
                     await value
                 self.config.v2_profile = asdict(profile)
-                if explicit:
+                if wishes:
                     self._mark_session_change(wishes)
 
         await self._transaction(commit)
@@ -791,7 +791,8 @@ class V2Runtime:
         if self._closing:
             raise SettingsError('core_unavailable')
         session = SettingsUISession(self.settings, self.controls, self.mirror,
-            persist_profile=self._persist, confirm_profile=self._confirm_session)
+            persist_profile=self._persist, confirm_profile=self._confirm_session,
+            persist_profile_fields=self._persist)
         # Leases are origin-bound; a committed switch invalidates all of them.
         self._settings_leases = [s for s in self._settings_leases if s.active] + [session]
         return session
@@ -1167,6 +1168,7 @@ class V2Runtime:
 
     async def _bind_endpoint(self, transport_config, http, profile, server, origin=None):
         await self.settings.rebind_origin(http, profile, origin)
+        self._profile_save_error = None
         self.session.config = transport_config
         await self.logs.update_config(replace(server, url=transport_config.url), self.config.event_stream)
 

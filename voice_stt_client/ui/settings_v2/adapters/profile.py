@@ -382,9 +382,21 @@ class ProfileAdapter(PageAdapter):
             if not completion.active or current() is None:
                 return
             choice, drain = plan
+            # The full candidate contains readback values and possibly runtime
+            # overrides. Only these explicitly submitted session fields are
+            # persistence wishes, even for an explicit same-value confirmation.
+            session_fields = []
+            for key in keys:
+                if key in FLAGS:
+                    session_fields.append(FLAGS[key][0])
+                elif key == SESSION_PREFIX + SELECTION:
+                    session_fields.append("wake_word_ids")
+                elif key.startswith(SESSION_PREFIX) and key[len(SESSION_PREFIX):] in NA_KEYS:
+                    session_fields.append(("desired", key[len(SESSION_PREFIX):]))
             payload = dict(profile=profile, context=context, choice=choice, drain_choice=drain, repair_fields=repairs,
                            expected_profile=expected.profile, expected_session_revision=expected.settings.session_revision,
-                           expected_catalog_revision=expected.settings.catalog_revision)
+                           expected_catalog_revision=expected.settings.catalog_revision,
+                           session_fields=tuple(session_fields))
             if not self.lease.send("apply_profile", payload, lambda reply: completion.resolve(
                     self._results(reply, profile, keys))):
                 completion.resolve(rejected_keys(keys, message("lease_unavailable"), WriteStatus.FAILED, self.current))

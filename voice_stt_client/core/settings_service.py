@@ -444,6 +444,18 @@ class SettingsReport:
 
 
 @dataclass(frozen=True)
+class ProfileApplyIntent:
+    """Immutable explicit revisions and schema defaults captured for one attempt.
+
+    The settings service does not own profile persistence; the runtime supplies
+    the intent synchronously at the point where the wire request is formed.
+    """
+    wishes: tuple
+    defaults: Mapping
+    reset_values: Mapping
+
+
+@dataclass(frozen=True)
 class SessionApplyRecord:
     """Verified outcome of one session apply (AP-FINAL-CONNECTION-R04, RR-001).
 
@@ -464,6 +476,9 @@ class SessionApplyRecord:
     requested: Mapping
     changes: tuple
     no_change: bool
+    profile_intent: ProfileApplyIntent | None = None
+    configured_trigger: Mapping | None = None
+    wake_selection: tuple = ()
 
 
 class SettingsService:
@@ -510,6 +525,7 @@ class SettingsService:
         self._refresh_requested = False
         self.last_metadata_error = None
         self._last_apply = None
+        self.capture_profile_intent = None
         self.on_report = None
         from .model_admin import ModelAdminService
         self.models = ModelAdminService(self)
@@ -792,7 +808,14 @@ class SettingsService:
             self._guard(binding.generation, binding)
             for attempt in range(2):
                 snapshot = await self.refresh_session(binding)
-                desired = deepcopy(self.profile.desired_settings)
+                profile = self.profile
+                desired = deepcopy(profile.desired_settings)
+                intent = (self.capture_profile_intent(binding, profile)
+                          if self.capture_profile_intent is not None else None)
+                if intent is not None:
+                    # An explicitly removed preference resets the live server
+                    # value too; absence from the desired map alone is no PATCH.
+                    desired.update(p._thaw(intent.reset_values))
                 changes = {key: value for key, value in desired.items() if key in NA_KEYS
                            and p._thaw(snapshot.payload["requestedSettings"].get(key)) != value}
                 if not changes:
@@ -801,7 +824,9 @@ class SettingsService:
                         getattr(self.session.config, "url", None),
                         snapshot.settingsRevision, snapshot.settingsRevision,
                         p._freeze({}), p._freeze(snapshot.payload["requestedSettings"]),
-                        (), True)
+                        (), True, intent,
+                        snapshot.payload.get("trigger", {}).get("configured", {}),
+                        tuple(snapshot.payload["effectiveSettings"].get("wakeWord.selection", ())))
                     return self.report()
                 self._validate_changes(changes, "session", desired)
                 # The apply wishes and their binding belong to this synchronous
@@ -826,7 +851,9 @@ class SettingsService:
                     getattr(self.session.config, "url", None),
                     confirmed.settingsRevision, base_revision,
                     p._freeze({key: p._thaw(requested.get(key)) for key in sent}),
-                    requested, tuple(sorted(sent)), False)
+                    requested, tuple(sorted(sent)), False, intent,
+                    confirmed.payload.get("trigger", {}).get("configured", {}),
+                    tuple(confirmed.payload["effectiveSettings"].get("wakeWord.selection", ())))
                 return self.report()
 
     def take_last_apply(self):

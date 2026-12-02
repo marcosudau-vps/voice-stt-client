@@ -32,8 +32,9 @@ from voice_stt_client.core.server_profiles import (
     ProfileOrigin,
     ServerProfileStore,
     endpoint_key,
+    server_default_session,
 )
-from voice_stt_client.core.settings_service import SessionApplyRecord, SettingsError
+from voice_stt_client.core.settings_service import ProfileApplyIntent, SessionApplyRecord, SettingsError
 from voice_stt_client.core.v2_profile import V2Profile
 from voice_stt_client.core.v2_runtime import V2Runtime
 
@@ -72,6 +73,7 @@ def make_shell(store, *, url=URL_A, generation=5, profile=None, mirror=None):
     runtime._profile_revision = 0
     runtime._persisted_profile_revisions = {}
     runtime._profile_lock = asyncio.Lock()
+    runtime._transactions = set()
     runtime._profile_save_error = None
     runtime.session = SimpleNamespace(config=SimpleNamespace(url=url), generation=generation,
                                       binding=None)
@@ -99,13 +101,22 @@ def make_binding(url=URL_A, generation=5, session_id="s1"):
                            accepted=SimpleNamespace(payload={}))
 
 
-def make_record(url=URL_A, generation=5, session_id="s1", confirmed=None, requested=None,
+def make_record(runtime, url=URL_A, generation=5, session_id="s1", confirmed=None, requested=None,
                 revision=7, base=6, changes=None, no_change=False):
     confirmed = {} if confirmed is None else confirmed
     requested = dict(confirmed) if requested is None else requested
+    defaults = server_default_session(runtime.settings.schema)
+    wishes = tuple(runtime._pending_profile.get(endpoint_key(url), {}).values())
+    resets = {w.field[1]: defaults["desired_settings"][w.field[1]] for w in wishes
+              if w.value is PROFILE_RESET and isinstance(w.field, tuple)
+              and w.field[1] in defaults["desired_settings"]}
+    intent = ProfileApplyIntent(wishes, p._freeze(defaults), p._freeze(resets))
+    view = runtime.mirror.mirror.view
     return SessionApplyRecord(generation, session_id, url, revision, base,
                               p._freeze(confirmed), p._freeze(requested),
-                              tuple(changes if changes is not None else sorted(confirmed)), no_change)
+                              tuple(changes if changes is not None else sorted(confirmed)), no_change,
+                              intent, p._freeze(view.trigger["configured"]),
+                              tuple(view.effective_settings["wakeWord.selection"]))
 
 
 def stored_desired(store, url):
@@ -132,13 +143,13 @@ class MethodReceiptTests(unittest.IsolatedAsyncioTestCase):
             real = ServerProfileStore(Path(folder))
             runtime = self.shell(GatedStore(real))
             runtime._mark_session_change({("desired", KEY): p._freeze(6300)})
-            await runtime._confirm_session(make_binding(), make_record(confirmed={KEY: 6300}))
+            await runtime._confirm_session(make_binding(), make_record(runtime, confirmed={KEY: 6300}))
             self.assertEqual(stored_desired(real, URL_A)[KEY], 6300)
             # A newer, never server-confirmed wish arrives afterwards.
             runtime.settings.profile.desired_settings[KEY] = 6400
             runtime._mark_session_change({("desired", KEY): p._freeze(6400)})
             await runtime._confirm_session(
-                make_binding(), make_record(confirmed={}, requested={KEY: 6300}, no_change=True))
+                make_binding(), make_record(runtime, confirmed={}, requested={KEY: 6300}, no_change=True))
             self.assertEqual(stored_desired(real, URL_A)[KEY], 6300)
             slot = runtime._pending_profile[KEY_A]
             self.assertEqual(slot[("desired", KEY)].revision, 2)
@@ -150,7 +161,7 @@ class MethodReceiptTests(unittest.IsolatedAsyncioTestCase):
             real = ServerProfileStore(Path(folder))
             runtime = self.shell(GatedStore(real))
             runtime._mark_session_change({("desired", KEY): p._freeze(6300)})
-            record = make_record(confirmed={KEY: 6300})
+            record = make_record(runtime, confirmed={KEY: 6300})
             await runtime._confirm_session(make_binding(), record)
             self.assertEqual(stored_desired(real, URL_A)[KEY], 6300)
             self.assertNotIn(KEY_A, runtime._pending_profile)
@@ -162,7 +173,7 @@ class MethodReceiptTests(unittest.IsolatedAsyncioTestCase):
             runtime = self.shell(GatedStore(real))
             runtime._mark_session_change({("desired", KEY): p._freeze(6300)})
             runtime._mark_session_change({("desired", KEY): p._freeze(6300)})
-            record = make_record(confirmed={KEY: 6300})
+            record = make_record(runtime, confirmed={KEY: 6300})
             await runtime._confirm_session(make_binding(), record)
             self.assertEqual(stored_desired(real, URL_A)[KEY], 6300)
             self.assertNotIn(KEY_A, runtime._pending_profile)
@@ -174,7 +185,7 @@ class MethodReceiptTests(unittest.IsolatedAsyncioTestCase):
             runtime = self.shell(GatedStore(real))
             runtime._mark_session_change({("desired", KEY): p._freeze(6300),
                                             ("desired", other): p._freeze(2500)})
-            record = make_record(confirmed={KEY: 6300, other: 2500})
+            record = make_record(runtime, confirmed={KEY: 6300, other: 2500})
             await runtime._confirm_session(make_binding(), record)
             desired = stored_desired(real, URL_A)
             self.assertEqual((desired[KEY], desired[other]), (6300, 2500))
@@ -185,11 +196,11 @@ class MethodReceiptTests(unittest.IsolatedAsyncioTestCase):
             real = ServerProfileStore(Path(folder))
             runtime = self.shell(GatedStore(real))
             runtime._mark_session_change({("desired", KEY): p._freeze(6300)})
-            stale_record = make_record(confirmed={KEY: 6300})
-            await runtime._confirm_session(make_binding(), make_record(confirmed={KEY: 6300}))
+            stale_record = make_record(runtime, confirmed={KEY: 6300})
+            await runtime._confirm_session(make_binding(), make_record(runtime, confirmed={KEY: 6300}))
             self.assertEqual(stored_desired(real, URL_A)[KEY], 6300)
             runtime._mark_session_change({("desired", KEY): p._freeze(6400)})
-            await runtime._confirm_session(make_binding(), make_record(confirmed={KEY: 6400}, revision=8, base=7))
+            await runtime._confirm_session(make_binding(), make_record(runtime, confirmed={KEY: 6400}, revision=8, base=7))
             self.assertEqual(stored_desired(real, URL_A)[KEY], 6400)
             await runtime._confirm_session(make_binding(), stale_record)
             self.assertEqual(stored_desired(real, URL_A)[KEY], 6400)
@@ -201,7 +212,7 @@ class MethodReceiptTests(unittest.IsolatedAsyncioTestCase):
             real = ServerProfileStore(Path(folder))
             runtime = self.shell(GatedStore(real))
             runtime._mark_session_change({("desired", KEY): p._freeze(6300)})
-            record = make_record(generation=4, session_id="old")
+            record = make_record(runtime, generation=4, session_id="old")
             await runtime._confirm_session(make_binding(), record)
             self.assertEqual(real.load(URL_A).status, "unknown")
             self.assertIn(KEY_A, runtime._pending_profile)
@@ -213,7 +224,7 @@ class MethodReceiptTests(unittest.IsolatedAsyncioTestCase):
             gated.proceed_load.clear()
             runtime = make_shell(gated)
             runtime._mark_session_change({("desired", KEY): p._freeze(6300)})
-            task = asyncio.create_task(runtime._confirm_session(make_binding(), make_record(confirmed={KEY: 6300})))
+            task = asyncio.create_task(runtime._confirm_session(make_binding(), make_record(runtime, confirmed={KEY: 6300})))
             self.assertTrue(await asyncio.to_thread(gated.entered_load.wait, 30))
             runtime.session.config.url = URL_B
             runtime.session.generation = 6
@@ -226,19 +237,19 @@ class MethodReceiptTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((origin.url, origin.source), (KEY_B, "server_default"))
 
     async def test_reset_only_against_schema_default(self):
-        schema = {"k.resettable": SimpleNamespace(default_value=42)}
+        schema = {KEY: SimpleNamespace(default_value=4200)}
         with tempfile.TemporaryDirectory() as folder:
             real = ServerProfileStore(Path(folder))
             runtime = self.shell(GatedStore(real))
             runtime.settings.schema = schema
-            field = ("desired", "k.resettable")
+            field = ("desired", KEY)
             runtime._mark_session_change({field: PROFILE_RESET})
-            await runtime._confirm_session(make_binding(), make_record(confirmed={}, requested={"k.resettable": 7}))
+            await runtime._confirm_session(make_binding(), make_record(runtime, confirmed={}, requested={KEY: 7000}))
             self.assertEqual(real.load(URL_A).status, "unknown")
             self.assertIn(field, runtime._pending_profile[KEY_A])
-            await runtime._confirm_session(make_binding(), make_record(confirmed={}, requested={"k.resettable": 42}))
+            await runtime._confirm_session(make_binding(), make_record(runtime, confirmed={}, requested={KEY: 4200}))
             desired = stored_desired(real, URL_A)
-            self.assertEqual(desired.get("k.resettable", 42), 42)
+            self.assertEqual(desired[KEY], 4200)
             self.assertNotIn(KEY_A, runtime._pending_profile)
 
     async def test_save_failure_keeps_pending_and_surfaces(self):
@@ -248,13 +259,13 @@ class MethodReceiptTests(unittest.IsolatedAsyncioTestCase):
             runtime = self.shell(gated)
             runtime._mark_session_change({("desired", KEY): p._freeze(6300)})
             gated.fail_save_with = OSError("synthetic disk failure")
-            await runtime._confirm_session(make_binding(), make_record(confirmed={KEY: 6300}))
+            await runtime._confirm_session(make_binding(), make_record(runtime, confirmed={KEY: 6300}))
             self.assertEqual(real.load(URL_A).status, "unknown")
             self.assertIn(("desired", KEY), runtime._pending_profile[KEY_A])
             self.assertEqual(runtime._profile_save_error, "OSError")
             self.assertEqual(runtime.settings.profile_origin.source, "user")
             gated.fail_save_with = None
-            await runtime._confirm_session(make_binding(), make_record(confirmed={KEY: 6300}, revision=8, base=7))
+            await runtime._confirm_session(make_binding(), make_record(runtime, confirmed={KEY: 6300}, revision=8, base=7))
             self.assertEqual(stored_desired(real, URL_A)[KEY], 6300)
             self.assertIsNone(runtime._profile_save_error)
             self.assertEqual(runtime.settings.profile_origin.source, "stored")
@@ -271,7 +282,7 @@ class MethodReceiptTests(unittest.IsolatedAsyncioTestCase):
             runtime._mark_session_change({
                 "manual": p._freeze(False), "wake_word": p._freeze(True),
                 "wake_word_ids": p._freeze(["hey_jarvis"])})
-            record = make_record(confirmed={}, no_change=True)
+            record = make_record(runtime, confirmed={}, no_change=True)
             await runtime._confirm_session(make_binding(), record)
             full = stored_full(real, URL_A)
             self.assertEqual((full["manual"], full["wake_word"], full["wake_word_ids"]),
@@ -283,7 +294,7 @@ class MethodReceiptTests(unittest.IsolatedAsyncioTestCase):
             real = ServerProfileStore(Path(folder))
             runtime = self.shell(GatedStore(real))
             runtime._mark_session_change({"manual": p._freeze(False)})
-            record = make_record(confirmed={}, no_change=True)
+            record = make_record(runtime, confirmed={}, no_change=True)
             await runtime._confirm_session(make_binding(), record)
             self.assertEqual(real.load(URL_A).status, "unknown")
             self.assertIn("manual", runtime._pending_profile[KEY_A])
@@ -295,14 +306,19 @@ class MethodReceiptTests(unittest.IsolatedAsyncioTestCase):
             gated.proceed_load.clear()
             runtime = make_shell(gated)
             runtime._mark_session_change({("desired", KEY): p._freeze(6300)})
-            task = asyncio.create_task(runtime._confirm_session(make_binding(), make_record(confirmed={KEY: 6300})))
+            task = asyncio.create_task(runtime._confirm_session(make_binding(), make_record(runtime, confirmed={KEY: 6300})))
             self.assertTrue(await asyncio.to_thread(gated.entered_load.wait, 30))
             task.cancel()
+            await asyncio.sleep(0)
+            try:
+                self.assertTrue(runtime._profile_lock.locked())
+                self.assertFalse(task.done())
+            finally:
+                gated.proceed_load.set()
             with self.assertRaises(asyncio.CancelledError):
-                await task
+                await asyncio.wait_for(task, 30)
             self.assertFalse(runtime._profile_lock.locked())
-            self.assertEqual(real.load(URL_A).status, "unknown")
-            gated.proceed_load.set()
+            self.assertEqual(stored_desired(real, URL_A)[KEY], 6300)
 
 
 class LeaseProductionTests(unittest.IsolatedAsyncioTestCase):
@@ -365,18 +381,20 @@ class LeaseProductionTests(unittest.IsolatedAsyncioTestCase):
         candidate["desired_settings"] = dict(candidate["desired_settings"])
         candidate["desired_settings"][KEY] = value
         if not gate:
-            return await lease.apply_profile(candidate, lease.context())
+            return await lease.apply_profile(candidate, lease.context(), session_fields=(("desired", KEY),))
         store = runtime.profile_store
         store.entered_load.clear()
-        task = asyncio.create_task(lease.apply_profile(candidate, lease.context()))
+        task = asyncio.create_task(lease.apply_profile(candidate, lease.context(),
+                                                       session_fields=(("desired", KEY),)))
         self.assertTrue(await asyncio.to_thread(store.entered_load.wait, 30))
         return task
 
     async def test_inplace_mutation_during_load_does_not_persist(self):
         """S1 through the lease: file keeps 6300, then B confirms 6400."""
         runtime, socket, real = await self.start()
-        await self.apply(runtime, 6300)
-        self.assertEqual(stored_desired(real, runtime.session.config.url)[KEY], 6300)
+        await self.apply(runtime, 6200)
+        self.assertEqual(stored_desired(real, runtime.session.config.url)[KEY], 6200)
+        runtime.profile_store.proceed_load.clear()
         task = await self.apply(runtime, 6300, gate=True)
         runtime.settings.profile.desired_settings[KEY] = 6400
         runtime.profile_store.proceed_load.set()
