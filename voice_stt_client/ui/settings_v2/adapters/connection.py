@@ -29,12 +29,14 @@ from .base import PageAdapter, chain, rejected
 
 SCHEMES = ("wss", "ws")
 PROBE_TEXT = {
-    "ready": "Server erreichbar und kompatibel. Noch nichts gewechselt.",
+    "ready": "Server erreichbar und kompatibel (V2-Anmeldung bestätigt). Noch nichts gewechselt.",
     "invalid_candidate": "Ungültige Serveradresse.",
     "unreachable": "Server nicht erreichbar.",
     "not_live": "Server antwortet, ist aber nicht betriebsbereit (live).",
     "not_ready": "Server ist noch nicht bereit.",
     "protocol_incompatible": "Server spricht ein inkompatibles Protokoll.",
+    "session_rejected": "Server lehnt die Sitzung ab (V2-Anmeldung verweigert).",
+    "session_limit": "Server hat keine freie Sitzung (Limit erreicht); die bestehende Verbindung bleibt aktiv.",
     "metadata_invalid": "Servermetadaten sind ungültig.",
     "profile_repair_required": "Profilwerte wären auf diesem Server nicht gültig; erst korrigieren.",
     "core_unavailable": "Client-Kern nicht verfügbar.",

@@ -292,9 +292,12 @@ class Probe(Harness):
         self.assertEqual(dict(result.identity), dict(protocolVersion=2, serverVersion=self.world.b.http.schema['serverVersion'],
             serverCommit=COMMIT_B, serverInstanceId=INSTANCE_B, identityStatus='complete'))
         self.assertEqual((result.catalog_revision, result.repairs, result.same_endpoint, result.handshake_verified),
-                         (7, (), False, False))
-        # No WebSocket, no admin key, no write: only idempotent public GETs.
-        self.assertEqual(self.world.b.sockets, [])
+                         (7, (), False, True))
+        # One throwaway WebSocket for the admission proof (closed afterwards),
+        # no admin key, no write: otherwise only idempotent public GETs.
+        self.assertEqual(len(self.world.b.sockets), 1)
+        self.assertEqual(self.world.b.live, [])
+        self.assertTrue(self.world.b.sockets[0].closed)
         self.assertEqual(self.world.b.http.admin_requests, [])
         self.assertEqual({method for method, _, _ in self.world.b.http.calls}, {'GET'})
         self.assertNotIn(SECRET, repr(result))
@@ -364,7 +367,10 @@ class Probe(Harness):
         self.assertFalse(result.repairs)
         self.assertEqual(r.settings.profile, profile)
         self.assertEqual(r.session.config.url, URL_A)
-        self.assertEqual(self.world.b.sockets, [])
+        # Exactly one throwaway admission socket, closed again afterwards.
+        self.assertEqual(len(self.world.b.sockets), 1)
+        self.assertEqual(self.world.b.live, [])
+        self.assertTrue(self.world.b.sockets[0].closed)
 
 
 class Switch(Harness):
@@ -407,7 +413,9 @@ class Switch(Harness):
         r2, _ = await self.start(config=reopened)
         self.assertEqual(r2.session.config.url, URL_B)
         self.assertTrue(r2.is_ready)
-        self.assertEqual(len(self.world.b.sockets), 2)
+        # Probe socket (closed) + session socket of r, session socket of r2.
+        self.assertEqual(len(self.world.b.sockets), 3)
+        self.assertEqual(len(self.world.b.live), 1)
 
     async def test_same_server_is_plain_reconnect(self):
         r, _ = await self.start()
@@ -442,7 +450,9 @@ class Switch(Harness):
         for result in (stale, required, deferred, invalid):
             self.assertFalse(result.success)
         self.assertEqual((r.session.config.url, r.mirror.mirror.view.input.activation_id), (URL_A, A))
-        self.assertEqual(self.world.b.sockets, [])
+        # Guard rejections happen before any session: only closed probe sockets.
+        self.assertEqual(self.world.b.live, [])
+        self.assertTrue(all(socket.closed for socket in self.world.b.sockets))
         self.assertEqual(r.controls.pause_view.desired_manual, False)
         result = await r.switch_server(URL_B, context=context, choice='cancel', drain_choice='discard')
         self.assertEqual(result.status, 'switched', result)
@@ -461,7 +471,9 @@ class Switch(Harness):
         await until(lambda: any(c.get('action') == 'finish' for c in socket.commands))
         await asyncio.sleep(.05)
         self.assertFalse(task.done())
-        self.assertEqual(self.world.b.sockets, [])
+        # No session on B yet: only the closed admission-probe socket.
+        self.assertEqual(self.world.b.live, [])
+        self.assertTrue(all(socket.closed for socket in self.world.b.sockets))
         final = socket.emit_event(p.EventType.COMPLETED, text='synthetic final A')
         socket.emit_event(p.EventType.ACTIVATION_COMPLETED, acceptedSegmentCount=1, terminalSegmentCount=1)
         result = await task
@@ -487,7 +499,9 @@ class Switch(Harness):
         self.assertEqual(r.session.config.url, URL_A)
         self.assertTrue(r.is_ready)
         await until(lambda: r.controls.pause_view.confirmed_manual is False)
-        self.assertEqual(self.world.b.sockets, [])
+        # Drain guard happens before any session: only closed probe sockets.
+        self.assertEqual(self.world.b.live, [])
+        self.assertTrue(all(socket.closed for socket in self.world.b.sockets))
         result = await r.switch_server(URL_B, context=r.server_switch_context(), drain_choice='discard')
         self.assertEqual(result.status, 'switched')
         self.assertEqual(backend.set_calls, [])
@@ -582,10 +596,12 @@ class Switch(Harness):
         failed = await r.switch_server(URL_B, context=r.server_switch_context())
         self.world.b.mode = 'ok'
         switched = await r.switch_server(URL_B, context=r.server_switch_context())
-        self.assertEqual((failed.status, switched.status), ('rolled_back', 'switched'))
+        # The unreachable target is rejected by the admission probe before
+        # any switch begins (no rollback needed for a switch that never ran).
+        self.assertEqual((failed.status, switched.status), ('candidate_rejected', 'switched'))
         records = [x for x in ingress.drain(4096, 0.0) if x.type == 'client.connection.server_switch']
         self.assertEqual([(x.details['status'], x.details['success']) for x in records],
-                         [('rolled_back', False), ('switched', True)])
+                         [('candidate_rejected', False), ('switched', True)])
         self.assertEqual({x.channel for x in records}, {'audit'})
         text = repr([dict(x.details) for x in records])
         for forbidden in (SECRET, 'voice-stt.test', 'marcosudau', 'wss://'):
@@ -609,9 +625,6 @@ class Failure(Harness):
 
     async def test_failure_at_each_phase_rolls_back_to_a(self):
         phases = {
-            'connect_refused': (lambda b: setattr(b, 'mode', 'down'), 'network_lost'),
-            'handshake_close_4400': (lambda b: setattr(b, 'mode', 'close_4400'), 'invalid_hello'),
-            'admission_timeout': (lambda b: setattr(b, 'mode', 'silent'), 'admission_timeout'),
             'hello_identity_changed': (lambda b: setattr(b, 'hello_commit', 'commit-other'), 'server_identity_changed'),
             # Unknown bootstrap outcome recycles the socket: transport BACKOFF.
             'bootstrap_lost': (lambda b: setattr(b, 'socket_hook', lambda s: self.drop_suppression(s)), 'bootstrap_outcome_unknown'),
@@ -626,6 +639,36 @@ class Failure(Harness):
                 result = await r.switch_server(URL_B, context=r.server_switch_context())
                 await self.assert_rolled_back(r, result, error)
                 self.assertEqual(r.settings.profile, profile)
+                await r.shutdown(); await self.running
+
+    async def test_probe_rejects_unadmittable_target_before_any_switch(self):
+        """R04 §3: the admission probe rejects before a switch/rollback begins."""
+        phases = {
+            'connect_refused': (lambda b: setattr(b, 'mode', 'down'), 'network_lost'),
+            # NOTE: the World fake raises a generic OSError (→ network_lost);
+            # a real refused TCP handshake classifies as connection_refused
+            # (see the handshake unit tests and the real-server p3 phase).
+            'handshake_close_4400': (lambda b: setattr(b, 'mode', 'close_4400'), 'invalid_hello'),
+            'admission_timeout': (lambda b: setattr(b, 'mode', 'silent'), 'hello_timeout'),
+        }
+        for name, (setup, error) in phases.items():
+            with self.subTest(phase=name):
+                self.world = World()
+                setup(self.world.b)
+                r, _ = await self.start()
+                before = (r.session.generation, r.session.config.url, r.settings.http.origin,
+                          r.config.server.url, r.settings.catalog.revision)
+                result = await r.switch_server(URL_B, context=r.server_switch_context())
+                self.assertEqual((result.success, result.status, result.error),
+                                 (False, 'candidate_rejected', error), result)
+                self.assertIsNone(result.rollback_error)
+                self.assertEqual((r.session.generation, r.session.config.url, r.settings.http.origin,
+                                  r.config.server.url, r.settings.catalog.revision), before)
+                self.assertTrue(r.is_ready)
+                self.assertEqual(len(self.world.a.live), 1)
+                self.assertEqual(self.world.b.live, [])
+                self.assertTrue(all(socket.closed for socket in self.world.b.sockets))
+                self.assertFalse(Path(self.folder.name, 'config.yaml').exists())
                 await r.shutdown(); await self.running
 
     @staticmethod
@@ -650,30 +693,37 @@ class Failure(Harness):
         with patch.object(AppConfig, 'save_user', side_effect=OSError('synthetic disk failure')):
             result = await r.switch_server(URL_B, context=r.server_switch_context())
         await self.assert_rolled_back(r, result, 'persistence_failed')
-        self.assertEqual(len(self.world.b.sockets), 1)
-        self.assertTrue(self.world.b.sockets[0].closed)
+        self.assertEqual(len(self.world.b.sockets), 2)
+        self.assertTrue(all(socket.closed for socket in self.world.b.sockets))
 
     async def test_rollback_failure_is_reported_and_reconnect_continues(self):
         r, _ = await self.start()
-        self.world.b.mode = 'down'
-        original = self.world.connector
-        async def connector(url, **kwargs):
-            if url == URL_B:
-                self.world.a.mode = 'down'  # A goes away while B is tried.
-            return await original(url, **kwargs)
-        r.session._connector = connector
-        result = await r.switch_server(URL_B, context=r.server_switch_context())
+        active, state = self.fail_for(r.logs, 'update_config', lambda s: s.url == URL_A,
+                                      'synthetic event-stream restore failure')
+        with active, patch.object(AppConfig, 'save_user', side_effect=OSError('synthetic disk failure')):
+            result = await r.switch_server(URL_B, context=r.server_switch_context())
         self.assertEqual((result.success, result.status, result.error, result.rollback_error),
-                         (False, 'rollback_failed', 'network_lost', 'network_lost'))
+                         (False, 'rollback_failed', 'persistence_failed', 'endpoint_restore_failed'))
         self.assertEqual((result.connected_url, result.persisted_url), (None, URL_A))
         self.assertFalse(r.is_ready)
-        self.assertFalse(r._runner.done())
-        self.assertEqual(r.session.status.state, V2TransportState.BACKOFF)
+        self.assertIsNotNone(r._restore_pending)
         self.assertFalse(Path(self.folder.name, 'config.yaml').exists())
-        # The normal reconnect/backoff loop to A recovers without a new switch.
-        self.world.a.mode = 'ok'
+        # While the restore stays broken, explicit retries report honestly.
+        with active:
+            again = await r.reconnect_server()
+            self.assertEqual((again.success, again.status), (False, 'endpoint_restore_failed'))
+            again = await r.switch_server(URL_B, context=r.server_switch_context())
+            self.assertEqual((again.success, again.status, again.rollback_error),
+                             (False, 'rollback_failed', 'endpoint_restore_failed'))
+            self.assertTrue(r._runner.done())
+        # Recovery needs one explicit reconnect (the transport stays stopped
+        # while the restore is broken; nothing claims a half-bound session).
+        state['on'] = False
+        recovered = await r.reconnect_server()
+        self.assertTrue(recovered.success, recovered)
         await until(lambda: r.is_ready, timeout=8)
         self.assertEqual(r.session.config.url, URL_A)
+        self.assertIsNone(r._restore_pending)
 
     async def test_unconnected_source_switches_and_failed_target_reports_honestly(self):
         self.world.a.mode = 'down'
@@ -718,7 +768,8 @@ class Failure(Harness):
         self.assertTrue(lease.active)
         result = await runtime.switch_server(URL_B, context=runtime.server_switch_context())
         self.assertEqual((result.status, result.error, result.rollback_error),
-                         ("rollback_failed", "invalid_hello", "v2_route_unavailable"))
+                         ("candidate_rejected", "invalid_hello", None))
+        self.assertEqual((result.connected_url, result.persisted_url), (None, configured))
         self.assertEqual((result.connected_url, result.persisted_url), (None, configured))
         self.assertFalse(Path(self.folder.name, "config.yaml").exists())
         self.assertFalse(runtime._runner.done())
@@ -825,7 +876,10 @@ class Failure(Harness):
                 await self.assert_rolled_back(r, result, 'endpoint_rebind_failed')
                 self.assertEqual(r.settings.profile, profile)
                 self.assertIsNone(r._restore_pending)
-                self.assertEqual(self.world.b.sockets, [])
+                # Only the closed admission-probe socket: the session socket
+                # was never opened (rebind failed first).
+                self.assertEqual(len(self.world.b.sockets), 1)
+                self.assertEqual(self.world.b.live, [])
                 self.assertEqual(self.world.b.http.admin_requests, [])
                 self.assert_single_workers()
                 await r.shutdown(); await self.running
@@ -841,12 +895,13 @@ class Failure(Harness):
         with patch.object(r.session, 'stop', side_effect=stop):
             result = await r.switch_server(URL_B, context=r.server_switch_context())
         await self.assert_rolled_back(r, result, 'transport_stop_failed')
-        self.assertEqual(self.world.b.sockets, [])
+        self.assertEqual(len(self.world.b.sockets), 1)
+        self.assertTrue(self.world.b.sockets[0].closed)
         self.assert_single_workers()
 
     async def test_rollback_rebind_error_reports_failure_and_restores_a_explicitly(self):
         cases = {
-            # B is fully bound, then fails admission; restoring A then raises.
+            # B is fully bound, then the commit fails; restoring A then raises.
             'event_stream': (lambda r: self.fail_for(r.logs, 'update_config', lambda s: s.url == URL_A,
                                                      'synthetic event-stream restore failure'), 'reconnect'),
             'settings_origin': (lambda r: self.fail_for(r.settings, 'rebind_origin', lambda h: h.origin == ORIGIN_A,
@@ -856,12 +911,11 @@ class Failure(Harness):
             with self.subTest(fault=name, recovery=recovery):
                 self.world = World()
                 r, _ = await self.start()
-                self.world.b.mode = 'down'
                 active, state = fault(r)
-                with active:
+                with active, patch.object(AppConfig, 'save_user', side_effect=OSError('synthetic disk failure')):
                     result = await r.switch_server(URL_B, context=r.server_switch_context())
                     self.assertEqual((result.success, result.status, result.error, result.rollback_error),
-                                     (False, 'rollback_failed', 'network_lost', 'endpoint_restore_failed'))
+                                     (False, 'rollback_failed', 'persistence_failed', 'endpoint_restore_failed'))
                     self.assertEqual((result.connected_url, result.persisted_url), (None, URL_A))
                     # No connection is claimed and nothing runs with a mixed A/B binding.
                     self.assertFalse(r.is_ready)
@@ -919,7 +973,9 @@ class Failure(Harness):
         self.assertIs(r.session.binding, binding)
         self.assertEqual(r.session.generation, generation)
         self.assertTrue(r.is_ready)
-        self.assertEqual((len(self.world.a.sockets), self.world.b.sockets), (1, []))
+        self.assertEqual((len(self.world.a.sockets), len(self.world.b.sockets)), (1, 1))
+        self.assertTrue(all(socket.closed for socket in self.world.b.sockets))
+        self.assertEqual(self.world.b.live, [])
         self.assertFalse(Path(self.folder.name, 'config.yaml').exists())
 
     async def test_post_commit_notification_error_does_not_roll_back(self):

@@ -40,7 +40,7 @@ from .settings_ui_service import ApplyChoice, SettingsUISession, apply_context
 from .text_injector import TextInjectionQueue, CtypesWindowsInjectionBackend
 from .v2_controls import ControlConfig, ControlIntent, ControlSlot
 from .v2_server_switch import (PROBE_TIMEOUT, ServerProbeResult, ServerSwitchResult,
-    normalize_server_candidate, probe_server_candidate, same_endpoint)
+    normalize_server_candidate, probe_server_candidate, probe_server_handshake, same_endpoint)
 from .v2_feedback import V2FeedbackConnection
 from .v2_media import V2MediaConnection
 from .v2_mirror import V2MirrorConnection
@@ -159,6 +159,9 @@ class V2Runtime:
         layers = getattr(config, 'layers', None)
         self.profile_store = profile_store if profile_store is not None else (
             ServerProfileStore(layers.persistent_path.parent / 'server_profiles') if layers is not None else None)
+        # Connector factory for the transport; the admission probe reuses it
+        # so fake worlds exercise the same handshake path (None = real endpoint).
+        self._connector = connector
         # AP-FINAL-CONNECTION-R03/R04 (WP7, RR-001): revision-bound pending
         # wishes per normalized endpoint: {key: {field: ProfileWish}}.
         # Key-set equality is never change identity; every explicit wish
@@ -948,8 +951,24 @@ class V2Runtime:
             profile, origin = deepcopy(self.settings.profile), self.settings.profile_origin
         else:
             profile, origin = await asyncio.to_thread(self._profile_for, candidate.url, self.settings.profile)
-        return await probe_server_candidate(http, candidate, profile, origin=origin,
+        result = await probe_server_candidate(http, candidate, profile, origin=origin,
             current_url=self.session.config.url, timeout=self.probe_timeout)
+        if not result.success:
+            return result
+        binding = self.session.binding
+        if (same_endpoint(candidate.url, self.session.config.url) and binding is not None
+                and self.is_ready and binding.session_id is not None):
+            # Already admitted here: the live binding proves the admission,
+            # no additional session slot is consumed for the test.
+            return replace(result, handshake_verified=True)
+        handshake = await probe_server_handshake(candidate, connector=self._connector)
+        if handshake.success:
+            return replace(result, handshake_verified=True)
+        # The HTTP metadata stays attached (proves which server refused);
+        # status, error and diagnosis come from the handshake alone.
+        return replace(handshake, identity=result.identity,
+                       server_settings_revision=result.server_settings_revision,
+                       catalog_revision=result.catalog_revision, wake_backend=result.wake_backend)
 
     async def switch_server(self, base_url, route='/ws/v2', *, context=None, choice=None, drain_choice=None):
         """Explicit, serialized switch to another V2 server.
