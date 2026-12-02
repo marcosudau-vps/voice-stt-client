@@ -772,6 +772,10 @@ class V2Runtime:
             if failure is not None:
                 return self._switch_result(False, 'rollback_failed', candidate, error=failure,
                                            rollback_error=failure)
+        if (same_endpoint(candidate.url, self.session.config.url) and self._fallback.state == FallbackState.ACTIVE
+                and not same_endpoint(candidate.url, self.config.server.url)):
+            # Explicit "Übernehmen" of the active fallback target (WP8 §53).
+            return await self._adopt_fallback_target(candidate)
         if same_endpoint(candidate.url, self.session.config.url):
             # A -> A is the existing reconnect, including its open-input guard.
             outcome = await self._reconnect_current()
@@ -1107,6 +1111,28 @@ class V2Runtime:
         self._start_transport()
         self._publish_safely()
         return CommandResult(True, 'reconnecting')
+
+    async def _adopt_fallback_target(self, candidate):
+        """The user explicitly applies the target a fallback connected to.
+
+        It becomes the user's address (persisted as an explicit change, which
+        also releases a CLI/ENV override for this run); the admitted session on
+        it stays. Without this, the same-endpoint shortcut would reconnect and
+        thereby return to the failed preferred target.
+        """
+        try:
+            await self._transaction(lambda: self._commit_server(candidate))
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            logger.warning('Fallback target adoption failed (%s)', type(error).__name__)
+            return self._switch_result(False, 'persistence_failed', candidate)
+        self._fallback_preferred = None
+        self._fallback_failures.clear()
+        self._set_fallback(state=FallbackState.PREFERRED, preferred=None, active=None, attempts=(), last_error=None)
+        self._observe.audit('client.connection.fallback', details=dict(state='adopted'))
+        self._publish_safely()
+        return self._switch_result(True, 'switched', candidate)
 
     async def _cancel_fallback(self):
         task = self._fallback_task
