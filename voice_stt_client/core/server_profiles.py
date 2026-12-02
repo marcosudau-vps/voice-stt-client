@@ -41,6 +41,49 @@ PROFILE_SCHEMA_VERSION = 1
 PROFILE_SESSION_KEYS = ("manual", "wake_word", "wake_word_ids", "desired_settings")
 MAX_PROFILE_BYTES = 256 * 1024
 
+#: Marker for an explicit reset-to-default wish (AP-FINAL-CONNECTION-R04,
+#: RR-001). A reset is confirmed only when the authoritative requested value
+#: equals the schema default; it is never taken from a mutated profile.
+PROFILE_RESET = object()
+
+#: Trigger fields are one validated unit (admission-confirmed together).
+TRIGGER_FIELDS = ("manual", "wake_word", "wake_word_ids")
+
+
+def pending_field(name) -> str | tuple:
+    """Canonical pending-field form: trigger names plain, session settings
+    as ``('desired', name)`` (same convention as the former change sets)."""
+    return ("desired", name) if isinstance(name, str) and name not in TRIGGER_FIELDS else name
+
+
+@dataclass(frozen=True)
+class ProfileWish:
+    """One explicit, immutable user wish (AP-FINAL-CONNECTION-R04, RR-001).
+
+    ``revision`` is a monotonic per-runtime counter; equality of key sets is
+    never identity of changes. ``value`` is frozen (or PROFILE_RESET).
+    """
+    revision: int
+    field: Any
+    value: Any
+
+
+@dataclass(frozen=True)
+class ConfirmationReceipt:
+    """Exactly the server-confirmed changes of one apply (RR-001).
+
+    Built synchronously from the verified apply record plus the pending
+    wishes — never by re-reading a possibly mutated profile. ``changes``
+    carries the confirmed values (authoritative snapshot for NA_KEYS
+    settings, immutable wish values for the admission-confirmed trigger
+    triple). Only revisions contained here may be persisted and cleared.
+    """
+    key: str
+    generation: int
+    session_id: str | None
+    settings_revision: int
+    changes: tuple
+
 
 class ServerProfileError(RuntimeError):
     def __init__(self, code: str, path: Optional[Path] = None):

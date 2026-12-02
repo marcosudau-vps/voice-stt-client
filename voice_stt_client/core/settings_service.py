@@ -443,6 +443,29 @@ class SettingsReport:
     catalog_stale: bool
 
 
+@dataclass(frozen=True)
+class SessionApplyRecord:
+    """Verified outcome of one session apply (AP-FINAL-CONNECTION-R04, RR-001).
+
+    Captured synchronously at verification, before any further await, so a
+    later profile mutation cannot leak into it. ``confirmed`` holds the
+    authoritative requested values of the fields this apply sent and the
+    server verified; ``requested`` the full authoritative requested map for
+    same-value checks. ``no_change`` marks the authoritative no-op path.
+    Consumed exactly once via ``take_last_apply`` (lease path) or returned
+    by ``bootstrap`` (bootstrap path); a failed apply leaves no record.
+    """
+    generation: int
+    session_id: str | None
+    url: str | None
+    settings_revision: int | None
+    base_revision: int | None
+    confirmed: Mapping
+    requested: Mapping
+    changes: tuple
+    no_change: bool
+
+
 class SettingsService:
     """Attach once before run, then supply bootstrap to V2MediaConnection.
 
@@ -486,6 +509,7 @@ class SettingsService:
         self._session_refresh_task = None
         self._refresh_requested = False
         self.last_metadata_error = None
+        self._last_apply = None
         self.on_report = None
         from .model_admin import ModelAdminService
         self.models = ModelAdminService(self)
@@ -752,11 +776,19 @@ class SettingsService:
         return result
 
     async def apply_session(self, binding=None):
-        """At most one conflict recomputation with a fresh transport commandId."""
+        """At most one conflict recomputation with a fresh transport commandId.
+
+        Returns the settings report (unchanged interface). On success the
+        verified apply is additionally captured as ``SessionApplyRecord``
+        (same synchronous section as the verification, before any further
+        await); a failed apply leaves no record. Consume via
+        ``take_last_apply`` (lease path); ``bootstrap`` returns it.
+        """
         binding = binding or self.session.binding
         if binding is None:
             raise TransportLost("settings session unavailable")
         async with self._session_lock:
+            self._last_apply = None
             self._guard(binding.generation, binding)
             for attempt in range(2):
                 snapshot = await self.refresh_session(binding)
@@ -764,8 +796,17 @@ class SettingsService:
                 changes = {key: value for key, value in desired.items() if key in NA_KEYS
                            and p._thaw(snapshot.payload["requestedSettings"].get(key)) != value}
                 if not changes:
+                    self._last_apply = SessionApplyRecord(
+                        binding.generation, binding.session_id,
+                        getattr(self.session.config, "url", None),
+                        snapshot.settingsRevision, snapshot.settingsRevision,
+                        p._freeze({}), p._freeze(snapshot.payload["requestedSettings"]),
+                        (), True)
                     return self.report()
                 self._validate_changes(changes, "session", desired)
+                # The apply wishes and their binding belong to this synchronous
+                # section; the record below must stem from this very attempt.
+                base_revision, sent = snapshot.settingsRevision, dict(changes)
                 result = await self._command(binding, p.CommandType.SETTINGS_PATCH,
                     baseSettingsRevision=snapshot.settingsRevision, changes=changes)
                 if result.ack.result == p.AckResult.SETTINGS_REVISION_CONFLICT:
@@ -776,15 +817,39 @@ class SettingsService:
                     raise SettingsError("session_settings_rejected")
                 confirmed = await self.refresh_session(binding)
                 if confirmed.settingsRevision < result.ack.settingsRevision or any(
-                        p._thaw(confirmed.payload["requestedSettings"].get(key)) != value for key, value in changes.items()):
+                        p._thaw(confirmed.payload["requestedSettings"].get(key)) != value for key, value in sent.items()):
                     raise SettingsError("settings_not_confirmed")
                 # New wishes received during an await are pending, not claimed applied.
+                requested = p._freeze(confirmed.payload["requestedSettings"])
+                self._last_apply = SessionApplyRecord(
+                    binding.generation, binding.session_id,
+                    getattr(self.session.config, "url", None),
+                    confirmed.settingsRevision, base_revision,
+                    p._freeze({key: p._thaw(requested.get(key)) for key in sent}),
+                    requested, tuple(sorted(sent)), False)
                 return self.report()
 
+    def take_last_apply(self):
+        """Return and clear the last verified apply record (same loop only).
+
+        The lease path calls this synchronously right after its own
+        ``apply_session``; no other task can interleave, so the record
+        belongs to this apply. Returns None when the last apply failed or
+        was already consumed.
+        """
+        record, self._last_apply = self._last_apply, None
+        return record
+
     async def bootstrap(self, session, binding):
-        """Media owns availability first; transport restores desired pauses last."""
+        """Media owns availability first; transport restores desired pauses last.
+
+        Returns the verified apply record for the confirmed binding, so the
+        caller can persist exactly the confirmed changes (RR-001). Raises on
+        any unconfirmed state; a failed bootstrap leaves no record behind.
+        """
         try:
             report = await self.apply_session(binding)
+            record = self.take_last_apply()
         except SettingsError as error:
             if error.code == "settings_snapshot_timeout":
                 raise TimeoutError("settings_snapshot_timeout") from None
@@ -798,6 +863,7 @@ class SettingsService:
         if report.pending and any(key in NA_KEYS for key in report.pending):
             raise ConnectionFailure(ConnectionIssue(Check.BOOTSTRAP, "bootstrap_configuration_error",
                                                     detail="bootstrap_settings_not_effective"))
+        return record
 
     async def read_server(self):
         generation = self.session.generation

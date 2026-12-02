@@ -90,8 +90,10 @@ class SettingsUISession:
         self.origin = settings.http.origin
         self.store = credential_store or CredentialStore()
         self.persist_profile = persist_profile
-        # Called with the binding after the server confirmed a session apply
-        # on the same connection; persists the URL-bound server profile.
+        # Called with the binding and the verified apply record after the
+        # server confirmed a session apply on the same connection; persists
+        # the URL-bound server profile. The record may be None (nothing
+        # verifiable) — then nothing is confirmed or stored.
         self.confirm_profile = confirm_profile
         self.wait_timeout = wait_timeout
         self.active = True
@@ -445,7 +447,10 @@ class SettingsUISession:
                     await self.settings.apply_session()
                     self._guard(context.generation)
                     if self.confirm_profile is not None:
-                        await self.confirm_profile(binding)
+                        # Consume-once, same task, no interleaving: the record
+                        # belongs to this apply (RR-001). None means the apply
+                        # left nothing verifiable behind — nothing to confirm.
+                        await self.confirm_profile(binding, self.settings.take_last_apply())
                         self._guard(context.generation)
                 return self.view()
             if choice == ApplyChoice.DEFER or current.session_id is None:

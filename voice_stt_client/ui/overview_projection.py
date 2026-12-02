@@ -199,6 +199,9 @@ def project_overview(view: RuntimeView | None, client: ClientOverviewInputs,
                              + (f" über {fallback['active']['label']}" if fallback.get("active") else ""))
         else:
             endpoints.append("Verbindungsfallback · aus")
+        if view.profile_save_error:
+            endpoints.append("Serverprofil · lokal nicht gespeichert "
+                             f"({view.profile_save_error}), serverseitig angewendet")
     elif view.endpoint:
         endpoints.append(view.endpoint)
     transport = replace(transport, detail="\n".join(filter(None, endpoints)))
