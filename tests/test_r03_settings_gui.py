@@ -126,6 +126,19 @@ class OfflineStructure(PageCase):
         self.assertIn("nicht verfügbar", widget.combo_box.currentText())
 
 
+    def test_refused_address_names_the_concrete_reason(self):
+        from voice_stt_client.core.v2_server_switch import ServerProbeResult
+        self.host.probe_result = ServerProbeResult(False, "invalid_candidate", error="tls_required")
+        results = []
+        self.assertTrue(self.session.run_element_action(
+            "connection.target", "test",
+            {"address": "ws://remote.example.test", "endpoint": "/ws/v2", "url": "ws://remote.example.test/ws/v2"},
+            results.append))
+        self.pump(lambda: results)
+        self.assertFalse(results[0].ok)
+        self.assertIn("wss:// (TLS) erforderlich", results[0].message)
+
+
 class ConnectedProfile(PageCase):
     def test_active_server_profile_is_identified(self):
         self.pump(lambda: "Server:" in str(self.state("info.profile_status").display),

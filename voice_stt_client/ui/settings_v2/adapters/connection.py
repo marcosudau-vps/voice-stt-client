@@ -40,6 +40,26 @@ PROBE_TEXT = {
     "core_unavailable": "Client-Kern nicht verfügbar.",
     "cancelled": "Test abgebrochen.",
 }
+# AP-FINAL-CONNECTION-R03 (WP1): the concrete reason an address is refused
+# before any network access (safe codes from normalize_server_candidate).
+CANDIDATE_TEXT = {
+    "tls_required": "Ungültige Serveradresse: außerhalb dieses Rechners ist wss:// (TLS) erforderlich.",
+    "invalid_scheme": "Ungültige Serveradresse: nur ws:// (lokal) oder wss:// sind erlaubt.",
+    "invalid_port": "Ungültige Serveradresse: Port ungültig.",
+    "invalid_host": "Ungültige Serveradresse: Hostname ungültig.",
+    "credentials_forbidden": "Ungültige Serveradresse: Zugangsdaten in der Adresse sind nicht erlaubt.",
+    "query_or_fragment_forbidden": "Ungültige Serveradresse: Parameter oder Fragmente sind nicht erlaubt.",
+    "unsupported_route": "Ungültiger Endpunkt: nur /ws/v2 wird unterstützt.",
+    "legacy_endpoint_not_supported": "V1-Endpunkt /ws/transcribe wird von diesem Client nicht unterstützt.",
+}
+
+
+def candidate_text(result, default: str) -> str:
+    if getattr(result, "status", None) == "invalid_candidate":
+        return CANDIDATE_TEXT.get(getattr(result, "error", None), default)
+    return default
+
+
 SWITCH_TEXT = {
     "switched": "Server gewechselt und gespeichert.",
     "same_server": "Gleicher Server – Verbindung neu aufgebaut.",
@@ -160,7 +180,7 @@ class ConnectionAdapter(PageAdapter):
     def _start_test(self, completion, base: str, route: str) -> None:
         def done(result) -> None:
             status = getattr(result, "status", "core_unavailable")
-            text = PROBE_TEXT.get(status, "Test fehlgeschlagen.")
+            text = candidate_text(result, PROBE_TEXT.get(status, "Test fehlgeschlagen."))
             diagnosis = getattr(result, "diagnosis", None)
             if diagnosis is not None:
                 text = issue_details(diagnosis)
@@ -196,7 +216,8 @@ class ConnectionAdapter(PageAdapter):
                     self.refresh(self.host.current_config())
                     if self.on_switched is not None:
                         self.on_switched(result)
-                completion.resolve(ActionResult(success, SWITCH_TEXT.get(status, "Wechsel nicht durchgeführt.")))
+                completion.resolve(ActionResult(success, candidate_text(
+                    result, SWITCH_TEXT.get(status, "Wechsel nicht durchgeführt."))))
 
             if not self.host.switch_server(base, route, context=context, choice=choice, drain_choice=drain, done=done):
                 completion.resolve(ActionResult(False, message("core_unavailable")))
