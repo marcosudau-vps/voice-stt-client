@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from voice_stt_client.core.event_cursor_store import EventCursorStore, normalize_endpoint
+from voice_stt_client.core.data_paths import client_major
 
 
 ENDPOINT = "wss://stt.voice.marcosudau.com/ws/logs"
@@ -26,7 +27,8 @@ class TestEventCursorStore(unittest.TestCase):
             ):
                 store = EventCursorStore()
                 store.commit(1, endpoint=ENDPOINT, server_instance_id="server-1", protocol_version=2)
-                self.assertEqual(store.path, profile / "data" / "event_cursor.json")
+                # AP-FINAL-CONNECTION-R03: the major folder below the client root.
+                self.assertEqual(store.path, profile / f"v{client_major()}" / "data" / "event_cursor.json")
                 self.assertTrue(store.path.is_file())
                 explicit = root / "explicit.json"
                 self.assertEqual(EventCursorStore(explicit).path, explicit)

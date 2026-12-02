@@ -527,7 +527,8 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         backoffs = [s for s in statuses if s.state == V2TransportState.BACKOFF]
         self.assertEqual([s.retry_delay for s in backoffs], [.02, .04, .04, .04, .04])
         self.assertEqual([s.latest_issue.code for s in backoffs],
-            ["protocol_incompatible", "protocol_incompatible", "network_lost", "hello_timeout", "protocol_incompatible"])
+            ["protocol_incompatible", "protocol_incompatible", "dns_resolution_failed", "hello_timeout",
+             "protocol_incompatible"])  # AP-FINAL-CONNECTION-R03 (WP1): DNS is distinguishable
         for status in statuses[statuses.index(backoffs[0]):]:
             if status.state in (V2TransportState.CONFIGURING, V2TransportState.READY):
                 self.assertIsNone(status.issue)
@@ -565,7 +566,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(sentinel, repr(session.status))
 
     async def test_endpoint_default_legacy_profile_blocks_without_rewrite(self):
-        self.assertEqual(DEFAULT_V2_URL, "wss://stt.voice.marcosudau.com/ws/v2")
+        self.assertEqual(DEFAULT_V2_URL, "wss://voice-stt-server.marcosudau.com/ws/v2")
         for url in ("wss://custom.example/ws/transcribe", "wss://voice.marcosudau.com/ws/transcribe"):
             session, _, task, calls = await self.start(url=url)
             await task

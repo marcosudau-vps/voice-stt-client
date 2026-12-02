@@ -291,8 +291,12 @@ def composed_gui_probe(qt, config):
             wait(lambda: page.active and page.coordinator.idle)
             require(page.isVisible() and not page.lease.available and desktop.settings_dialog is None,
                     "Offline settings lifecycle failed.")
-            tabs_count = len(page.catalog.tree.root.children)
-            require(tabs_count == 9, "Settings tab inventory is incomplete.")
+            # AP-FINAL-CONNECTION-R03 (WP9): areas Client/Server with their pages.
+            areas = page.catalog.tree.root.children
+            settings_areas = {area.label: [child.label for child in area.children] for area in areas}
+            tabs_count = sum(len(area.children) for area in areas)
+            require([area.id for area in areas] == ["area.client", "area.server"] and tabs_count == 10,
+                    "Settings tab inventory is incomplete.")
 
             page.navigate_to("connection.target")
             wait(lambda: page.findChild(ServerConnectionEditor) is not None)
@@ -352,7 +356,8 @@ def composed_gui_probe(qt, config):
             desktop.tray.settings_action.trigger()
             wait(lambda: page.active)
             require(page.isVisible() and not desktop.hotkeys._registered_ids, "Settings failed to reopen in isolation.")
-            return dict(mainTabs=list(PAGE_LABELS.values()), settingsTabs=tabs_count, settingsVisible=True,
+            return dict(mainTabs=list(PAGE_LABELS.values()), settingsTabs=tabs_count, settingsAreas=settings_areas,
+                        settingsVisible=True,
                         lefxEntries=len(catalogue.entries()), lefxTargets=len(targets),
                         localApply=True, applyFailure=True, diagnostics=True, closeReopen=True, embeddedLogs=True,
                         overlayVisible=True, overlayTranscript=True, sharedTrayMenu=True, icon=True,
@@ -428,7 +433,7 @@ def run_probe(output: Path | None = None, server_url: str | None = None):
         from voice_stt_client.ui.app_identity import application_icon, application_icon_path
         icon = application_icon()
         # Reports, never creates: the probe must not touch a user data location.
-        distribution = dict(variant=LAYOUT.variant, dataHome=str(LAYOUT.home),
+        distribution = dict(variant=LAYOUT.variant, major=LAYOUT.major, dataHome=str(LAYOUT.home),
             dataHomeExists=LAYOUT.home.exists(), executable=str(Path(sys.executable).resolve()),
             credentialPrefix=LAYOUT.credential_prefix,
             iconSha256=hashlib.sha256(application_icon_path().read_bytes()).hexdigest(),

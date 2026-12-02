@@ -12,6 +12,7 @@ import math
 import os
 import re
 import tempfile
+import copy
 import dataclasses
 from dataclasses import dataclass, field
 from enum import Enum
@@ -24,6 +25,10 @@ import yaml
 from voice_stt_client.core.feedback_mapping import FeedbackMappingConfig, default_feedback_mappings
 from voice_stt_client.core.v2_overlay_config import V2OverlayConfig
 from voice_stt_client.core.data_paths import LAYOUT as DATA_LAYOUT
+from voice_stt_client.core import config_layers as layers_module
+from voice_stt_client.core.config_layers import (
+    ConfigLayers, ConfigPersistenceError, LoadFallback, OverrideLayer, PersistReceipt,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,14 +37,33 @@ APP_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = APP_DIR / "config.yaml"
 LED_SINKS = ("respeaker", "simulator", "null")
 """Where LEFX puts its frames. 'simulator' needs the optional package installed."""
-# One neutral resolution for source/installed/portable (core/data_paths.py).
+# One neutral resolution for source/installed/portable (core/data_paths.py):
+# the home of *this* major version (``<root>/v<major>`` or portable ``Data``).
+# There is no V1 or %LOCALAPPDATA% fallback (AP-FINAL-CONNECTION-R03).
 DEFAULT_USER_DATA_DIR = DATA_LAYOUT.home
 # Compatibility name for integrations that already import this constant.
 DEFAULT_LOCAL_APP_DIR = DEFAULT_USER_DATA_DIR
-DEFAULT_LOG_DIR = DEFAULT_USER_DATA_DIR / "logs"
+DEFAULT_LOG_DIR = DATA_LAYOUT.logs_dir
 DEFAULT_USER_CONFIG_PATH = DATA_LAYOUT.config_path
-# ``None`` in portable mode: a portable client never reads %LOCALAPPDATA%.
-LEGACY_USER_CONFIG_PATH = DATA_LAYOUT.legacy_config_path
+
+# AP-FINAL-CONNECTION-R03 (§62/63): the one place that names the default V2
+# server. The health URL is always derived from the WebSocket URL.
+DEFAULT_SERVER_URL = "wss://voice-stt-server.marcosudau.com/ws/v2"
+
+
+def derive_health_url(url: str) -> str:
+    """``wss://host[:port]/ws/v2`` -> ``https://host[:port]/health`` (ws -> http)."""
+    try:
+        parts = urlsplit(url)
+    except (TypeError, ValueError):
+        return ""
+    scheme = {"wss": "https", "ws": "http"}.get(parts.scheme)
+    if scheme is None or not parts.netloc:
+        return ""
+    return urlunsplit((scheme, parts.netloc, "/health", "", ""))
+
+
+DEFAULT_HEALTH_URL = derive_health_url(DEFAULT_SERVER_URL)
 
 _HOTKEY_MODIFIER_ALIASES = {
     "ctrl": "Ctrl",
@@ -120,8 +144,9 @@ def normalize_hotkey_spec(value: str) -> str:
 class ServerConfig:
     """WebSocket server connection settings."""
 
-    url: str = "wss://stt.voice.marcosudau.com/ws/v2"
-    health_url: str = "https://stt.voice.marcosudau.com/health"
+    url: str = DEFAULT_SERVER_URL
+    # Derived from ``url`` (``__post_init__``); kept as a field for readers.
+    health_url: str = DEFAULT_HEALTH_URL
     reconnect_min_delay: float = 0.5
     reconnect_max_delay: float = 30.0
     reconnect_jitter: float = 0.3
@@ -131,9 +156,19 @@ class ServerConfig:
     start_confirmation_timeout: float = 10.0
     hello_timeout: float = 5.0
     ready_timeout: float = 180.0
+    # AP-FINAL-CONNECTION-R03 (WP8): optional, explicit connection fallback to
+    # other configured addresses. Separate from automatic reconnect.
+    connection_fallback: bool = False
+
+    def __post_init__(self) -> None:
+        self.health_url = derive_health_url(self.url) if isinstance(self.url, str) else ""
 
     def validate(self) -> None:
         """Validate server configuration ranges and consistency."""
+        if not isinstance(self.url, str) or not self.url.strip():
+            raise ValueError("server.url must be a non-empty string")
+        if type(self.connection_fallback) is not bool:
+            raise ValueError("server.connection_fallback must be a boolean")
         numeric_values = {
             "reconnect_min_delay": self.reconnect_min_delay,
             "reconnect_max_delay": self.reconnect_max_delay,
@@ -970,67 +1005,192 @@ class AppConfig:
         path: Optional[Path] = None,
         *,
         user_path: Optional[Path] = None,
+        cli_config: Optional[Path] = None,
+        cli_overrides: Optional[dict] = None,
+        environ: Optional[dict] = None,
+        create_default: bool = False,
     ) -> AppConfig:
-        """Layer packaged defaults with the selected user or explicit override."""
+        """Layered configuration (AP-FINAL-CONNECTION-R03, WP6).
+
+        ``path``/``user_path`` name the persistent file (layer 3, default: the
+        major home's ``config.yaml``; ``path`` must exist). With the default
+        persistent file, ``VOICESTT_CLIENT_CONFIG`` (source/installed only) is
+        the temporary layer 4; ``cli_config``/``cli_overrides`` are the
+        temporary layer 5. Only layer 3 is ever written, and only as a change
+        set (``save_user``). ``create_default`` writes the complete default
+        file first when none exists (never overwrites one).
+        """
+        environ = os.environ if environ is None else environ
         project_raw = cls._read_mapping(DEFAULT_CONFIG_PATH, required=True)
         if not project_raw:
             raise ValueError("Packaged configuration is empty")
-        if path is not None:
-            override_path = Path(path)
-        elif user_path is not None:
-            override_path = Path(user_path)
-        elif not DATA_LAYOUT.portable and os.environ.get("VOICESTT_CLIENT_CONFIG"):
-            override_path = DEFAULT_USER_CONFIG_PATH
-        elif DEFAULT_USER_CONFIG_PATH.exists() or LEGACY_USER_CONFIG_PATH is None:
-            override_path = DEFAULT_USER_CONFIG_PATH
-        else:
-            override_path = LEGACY_USER_CONFIG_PATH
-        override_path = override_path.expanduser()
-        override_raw = cls._read_mapping(
-            override_path,
-            required=path is not None or (
-                user_path is None and not DATA_LAYOUT.portable
-                and bool(os.environ.get("VOICESTT_CLIENT_CONFIG"))
-            ),
-        )
-        unknown = cls._unknown_paths(cls(), override_raw)
+        explicit = path if path is not None else user_path
+        persistent_path = (Path(explicit) if explicit is not None else DEFAULT_USER_CONFIG_PATH).expanduser()
+        if create_default and explicit is None and not persistent_path.exists():
+            cls._layers_for(project_raw, persistent_path, {}, ()).ensure_default_file()
+        read_only_reason = None
+        try:
+            persistent_raw = cls._read_mapping(persistent_path, required=path is not None
+                                               or persistent_path.exists())
+        except ValueError:
+            if path is not None:
+                raise
+            # A damaged file is never replaced: defaults for this run, saving
+            # is refused until the user repaired or removed the file.
+            logger.error("Configuration %s is unreadable; defaults are used and the file is kept "
+                         "unchanged (saving is disabled).", persistent_path)
+            persistent_raw, read_only_reason = {}, "persistent_config_unreadable"
+        persistent_raw, writable = layers_module.migrate_schema(persistent_raw, persistent_path)
+        if read_only_reason:
+            writable = False
+        persistent_raw = cls._without_legacy_sound_slots(persistent_raw)
+        cls._warn_unknown(persistent_raw, persistent_path)
+
+        overrides = []
+        env_value = environ.get("VOICESTT_CLIENT_CONFIG")
+        if explicit is None and not DATA_LAYOUT.portable and env_value:
+            overrides.append(cls._override_file("env", Path(env_value).expanduser()))
+        if cli_config is not None:
+            overrides.append(cls._override_file("cli", Path(cli_config).expanduser()))
+        if cli_overrides:
+            if not isinstance(cli_overrides, dict):
+                raise ValueError("CLI overrides must be a mapping")
+            label = "--" + "/".join(sorted(".".join(p) for p in layers_module.leaf_paths(cli_overrides)))
+            overrides.append(OverrideLayer("cli", label, copy.deepcopy(cli_overrides)))
+
+        fallbacks = cls._persistent_fallbacks(project_raw, persistent_raw)
+        layers = cls._layers_for(project_raw, persistent_path, persistent_raw, tuple(overrides),
+                                 fallbacks=fallbacks, writable=writable)
+        layers.read_only_reason = read_only_reason or (None if writable else "config_schema_newer")
+        merged = layers_module.deep_merge(project_raw, layers._clean_persistent(persistent_raw))
+        for _, _, data in layers._override_data():
+            merged = layers_module.deep_merge(merged, data)
+        try:
+            config = cls._from_dict(merged)
+        except (ValueError, TypeError) as exc:
+            if not overrides:
+                raise
+            names = ", ".join(layer.label for layer in overrides)
+            raise ValueError(f"Invalid temporary configuration override ({names}): {exc}") from exc
+        for fallback in fallbacks:
+            logger.warning("Invalid persisted setting %s in %s (%s); the default is used, the file is kept.",
+                           ".".join(map(str, fallback.path)), persistent_path, fallback.reason)
+        layers.baseline = config.to_document()
+        config._layers = layers
+        # Persistence target: always layer 3, never an override file.
+        config._config_source_path = persistent_path
+        # Migration uses actual supplied values, before packaged defaults are
+        # layered. Otherwise a default time/key would become a user wish.
+        config._v2_migration_source = (dataclasses.asdict(config) if config.v2_profile is not None
+                                       else layers.supplied_mapping())
+        config._v2_migration_path = persistent_path
+        return config
+
+    @classmethod
+    def _layers_for(cls, packaged, persistent_path, persistent, overrides, *, fallbacks=(), writable=True):
+        return ConfigLayers(packaged=packaged, persistent_path=persistent_path, persistent=persistent,
+                            writable=writable, overrides=overrides, fallbacks=fallbacks,
+                            builder=cls._from_dict, plain=lambda config: config.to_document(),
+                            local_profile=default_local_profile)
+
+    @classmethod
+    def _override_file(cls, source: str, path: Path) -> OverrideLayer:
+        data = cls._without_legacy_sound_slots(cls._read_mapping(path, required=True))
+        data.pop(layers_module.SCHEMA_KEY, None)
+        cls._warn_unknown(data, path)
+        return OverrideLayer(source, str(path), data)
+
+    @classmethod
+    def _warn_unknown(cls, data: dict, path: Path) -> None:
+        unknown = [name for name in cls._unknown_paths(cls(), data) if name != layers_module.SCHEMA_KEY]
         if unknown:
-            logger.warning(
-                "Ignoring unknown configuration fields in %s: %s",
-                override_path,
-                ", ".join(unknown),
-            )
+            logger.warning("Ignoring unknown configuration fields in %s: %s", path, ", ".join(unknown))
+
+    @staticmethod
+    def _without_legacy_sound_slots(raw: dict) -> dict:
         # Older clients wrote the whole dataclass into the user file. Their
         # eight empty sound slots represented the then-empty defaults, not an
         # explicit request to silence every cue. Preserve individual custom
         # paths/nulls, but migrate this exact legacy all-null shape.
-        feedback_override = override_raw.get("feedback")
-        sound_names = (
-            "wake_word_sound", "start_sound", "stop_sound", "complete_sound",
-            "cancel_sound", "warning_sound", "error_sound", "timeout_tick_sound",
-        )
-        if (
-            isinstance(feedback_override, dict)
-            and all(name in feedback_override and feedback_override[name] is None for name in sound_names)
-        ):
-            override_raw = dict(override_raw)
-            feedback_override = dict(feedback_override)
-            for name in sound_names:
-                feedback_override.pop(name)
-            override_raw["feedback"] = feedback_override
-        merged = cls._deep_merge(project_raw, override_raw)
-        config = cls._from_dict(merged)
-        # The dialog must persist to the same file that supplied its overrides.
-        # This private attribute is deliberately not part of the YAML schema.
-        config._config_source_path = (
-            override_path if path is not None or user_path is not None
-            else DEFAULT_USER_CONFIG_PATH
-        )
-        # Migration uses actual supplied values, before packaged defaults are
-        # layered. Otherwise a default time/key would become a user wish.
-        config._v2_migration_source = dataclasses.asdict(config) if config.v2_profile is not None else dict(override_raw)
-        config._v2_migration_path = override_path
-        return config
+        feedback_override = raw.get("feedback")
+        if (isinstance(feedback_override, dict)
+                and all(name in feedback_override and feedback_override[name] is None for name in SOUND_SLOTS)):
+            raw = dict(raw)
+            raw["feedback"] = {k: v for k, v in feedback_override.items() if k not in SOUND_SLOTS}
+        return raw
+
+    @classmethod
+    def _persistent_fallbacks(cls, packaged: dict, persistent: dict) -> tuple:
+        """Per-parameter, then per-group fallback for an invalid persisted file.
+
+        The file itself is never modified; the affected values simply do not
+        take effect (and are not rewritten by a later targeted save).
+        """
+        data = layers_module.strip_session(copy.deepcopy(persistent))
+        data.pop(layers_module.SCHEMA_KEY, None)
+
+        def builds(layer):
+            try:
+                cls._from_dict(layers_module.deep_merge(packaged, layer))
+                return True
+            except (ValueError, TypeError, AttributeError, KeyError):
+                return False
+
+        if builds(data):
+            return ()
+        fallbacks = []
+        for section in list(data):
+            value = data[section]
+            if builds({section: value}):
+                continue
+            leaves = list(layers_module.leaf_paths(value)) if isinstance(value, dict) else []
+            culprit = None
+            for leaf in leaves:
+                trial = copy.deepcopy(value)
+                layers_module.remove_path(trial, leaf)
+                if builds({section: trial}):
+                    culprit = leaf
+                    break
+            if culprit is not None:
+                fallbacks.append(LoadFallback((section, *culprit), "invalid_value"))
+                continue
+            bad = []
+            for leaf in leaves:
+                single = {}
+                layers_module.set_path(single, leaf, layers_module.get_path(value, leaf))
+                if not builds({section: single}):
+                    bad.append(leaf)
+            kept = copy.deepcopy(value)
+            for leaf in bad:
+                layers_module.remove_path(kept, leaf)
+            if bad and builds({section: kept}):
+                fallbacks.extend(LoadFallback((section, *leaf), "invalid_value") for leaf in bad)
+            else:
+                fallbacks.append(LoadFallback((section,), "invalid_group"))
+        cleaned = copy.deepcopy(data)
+        for fallback in fallbacks:
+            layers_module.remove_path(cleaned, fallback.path)
+        if not builds(cleaned):
+            return tuple(LoadFallback((section,), "invalid_group") for section in data)
+        return tuple(fallbacks)
+
+    # -- layer information for presentation (no values of secrets exist here) -------
+    @property
+    def layers(self) -> Optional[ConfigLayers]:
+        return getattr(self, "_layers", None)
+
+    def setting_source(self, *path: str) -> str:
+        """``default|packaged|persistent|env|cli|user`` for one setting."""
+        layers = self.layers
+        return layers.source_of(tuple(path)) if layers is not None else "default"
+
+    def temporary_session_wish(self) -> dict:
+        """Server-session values supplied by a temporary override (or in memory)."""
+        layers = self.layers
+        if layers is not None:
+            return layers.session_override()
+        profile = self.v2_profile if isinstance(self.v2_profile, dict) else {}
+        return {key: copy.deepcopy(profile[key]) for key in layers_module.SESSION_PROFILE_KEYS if key in profile}
 
     @classmethod
     def _load_single(cls, path: Path) -> AppConfig:
@@ -1038,25 +1198,7 @@ class AppConfig:
 
     @staticmethod
     def _read_mapping(path: Path, *, required: bool = False) -> dict:
-        if not path.exists():
-            if required:
-                raise FileNotFoundError(f"Configuration file not found: {path}")
-            logger.info("No config file at %s, using defaults.", path)
-            return {}
-        try:
-            with open(path, "r", encoding="utf-8") as handle:
-                raw = yaml.safe_load(handle) or {}
-        except Exception as exc:
-            if required:
-                raise ValueError(f"Could not load configuration from {path}") from exc
-            logger.exception("Failed to load config from %s, using defaults.", path)
-            return {}
-        if not isinstance(raw, dict):
-            if required:
-                raise ValueError(f"Configuration root in {path} must be a mapping")
-            logger.warning("Config root in %s is not a mapping.", path)
-            return {}
-        return raw
+        return layers_module.read_yaml_mapping(Path(path), required=required)
 
     @classmethod
     def _deep_merge(cls, base: dict, override: dict) -> dict:
@@ -1161,11 +1303,8 @@ class AppConfig:
         cfg.validate()
         return cfg
 
-    def save(self, path: Optional[Path] = None) -> None:
-        """Save current config atomically to YAML."""
-        config_path = Path(path) if path else DEFAULT_CONFIG_PATH
-        config_path.parent.mkdir(parents=True, exist_ok=True)
-
+    def to_document(self) -> dict:
+        """The plain YAML mapping of this configuration (loads again unchanged)."""
         data = self._to_plain_data(dataclasses.asdict(self))
         # asdict produces the dataclass fields, and for a LED call the fields
         # are not the schema: the verb is a key in the file, not a value. The
@@ -1175,30 +1314,12 @@ class AppConfig:
             self.hotkey.effective_toggle_key
         )
         data["hotkey"].pop("key", None)
-        temporary_path: Optional[Path] = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                "w",
-                encoding="utf-8",
-                dir=config_path.parent,
-                prefix=f".{config_path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as handle:
-                yaml.safe_dump(
-                    data,
-                    handle,
-                    default_flow_style=False,
-                    allow_unicode=True,
-                    sort_keys=False,
-                )
-                handle.flush()
-                os.fsync(handle.fileno())
-                temporary_path = Path(handle.name)
-            os.replace(temporary_path, config_path)
-        finally:
-            if temporary_path is not None and temporary_path.exists():
-                temporary_path.unlink()
+        return data
+
+    def save(self, path: Optional[Path] = None) -> None:
+        """Explicit complete export of this configuration, atomically."""
+        config_path = Path(path) if path else DEFAULT_CONFIG_PATH
+        layers_module._atomic_write(config_path, layers_module.dump_yaml(self.to_document()))
         logger.info("Configuration saved to %s", config_path)
 
     @classmethod
@@ -1211,7 +1332,37 @@ class AppConfig:
             return [cls._to_plain_data(item) for item in value]
         return value
 
-    def save_user(self, path: Optional[Path] = None) -> None:
-        """Persist the validated user configuration outside the repository."""
+    def save_user(self, path: Optional[Path] = None) -> Optional[PersistReceipt]:
+        """Persist the user's *changes* to PersistentConfig (layer 3).
+
+        A loaded configuration writes only the leaves that differ from the
+        effective configuration this process knows; temporary overrides and
+        load fallbacks are never written. Returns a receipt for
+        ``revert_user``. An explicit ``path`` (or a configuration that was not
+        loaded from layers) is a complete export as before.
+        """
         self.validate()
-        self.save(Path(path) if path else getattr(self, "_config_source_path", DEFAULT_USER_CONFIG_PATH))
+        layers = self.layers
+        if path is not None or layers is None:
+            self.save(Path(path) if path else getattr(self, "_config_source_path", DEFAULT_USER_CONFIG_PATH))
+            return None
+        return layers.persist(self.to_document())
+
+    def revert_user(self, receipt: Optional[PersistReceipt]) -> None:
+        """Undo exactly one ``save_user`` (rollback of a failed transaction)."""
+        layers = self.layers
+        if isinstance(receipt, PersistReceipt) and layers is not None:
+            layers.revert(receipt)
+
+
+SOUND_SLOTS = (
+    "wake_word_sound", "start_sound", "stop_sound", "complete_sound",
+    "cancel_sound", "warning_sound", "error_sound", "timeout_tick_sound",
+)
+
+
+def default_local_profile() -> dict:
+    """The local part of a default V2 profile (controls; no session values)."""
+    from .v2_profile import V2Profile
+    profile = AppConfig._to_plain_data(dataclasses.asdict(V2Profile()))
+    return {key: value for key, value in profile.items() if key not in layers_module.SESSION_PROFILE_KEYS}

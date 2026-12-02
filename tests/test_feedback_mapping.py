@@ -237,8 +237,18 @@ class TestFeedbackMapping(unittest.TestCase):
                 "      app: {action: python.exec}\n",
                 encoding="utf-8",
             )
+            # AP-FINAL-CONNECTION-R03 (§33): an invalid *persisted* value falls
+            # back to its default (the file stays unchanged); an invalid
+            # temporary override still aborts the start.
+            before = user.read_bytes()
+            fallback = AppConfig.load(user_path=user)
+            rule = fallback.feedback_mappings.rule_for(CanonicalEventType.CLIENT_INJECTION_FAILED)
+            self.assertNotEqual(rule.app.action.value, "python.exec")
+            self.assertEqual([".".join(f.path) for f in fallback.layers.fallbacks],
+                             ["feedback_mappings.events.client.injection.failed.app.action"])
+            self.assertEqual(user.read_bytes(), before)
             with self.assertRaises(ValueError):
-                AppConfig.load(user_path=user)
+                AppConfig.load(user_path=root / "none.yaml", cli_config=user)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@
 resolves the layout exactly like a normal start (marker, Data folder check,
 layered configuration) and reports every persistent location. With
 ``--verification-write`` it also writes one recognisable value per store
-(user configuration, history; Qt settings only as portable INI) so a later start, a replaced or
+(user configuration, history, Qt settings INI in ``qt-settings``) so a later start, a replaced or
 moved EXE can prove that the data persisted. It never starts the tray, the
 network, hotkeys or LED output, and it never shows a dialog.
 """
@@ -31,10 +31,11 @@ def _write(output: Path | None, result: dict) -> None:
 def run_data_layout_probe(output: Path | None, *, write: bool = False) -> int:
     from voice_stt_client.core import data_paths
     layout = data_paths.LAYOUT
-    result = dict(result="FAIL", variant=layout.variant, executable=str(Path(sys.executable).resolve()),
-                  cwd=str(Path.cwd()), dataHome=str(layout.home), credentialPrefix=layout.credential_prefix)
+    result = dict(result="FAIL", variant=layout.variant, major=layout.major,
+                  executable=str(Path(sys.executable).resolve()), cwd=str(Path.cwd()),
+                  clientRoot=str(layout.root), dataHome=str(layout.home), credentialPrefix=layout.credential_prefix)
     try:
-        data_paths.ensure_data_home(layout)
+        data_paths.initialize_data_layout(layout)
     except data_paths.DataPathError as exc:
         result.update(result="DATA_PATH_ERROR", error=str(exc), dataHomeExists=layout.home.exists())
         _write(output, result)
@@ -48,7 +49,7 @@ def run_data_layout_probe(output: Path | None, *, write: bool = False) -> int:
     from PySide6.QtCore import QCoreApplication, QSettings
     from voice_stt_client.ui.app_identity import configure_qt_settings_storage
 
-    config = AppConfig.load()
+    config = AppConfig.load(create_default=True)
     # The probe entry is short; a private copy of the history settings stores it
     # anyway. The user's history settings themselves are never changed.
     history_settings = copy.deepcopy(config.history)
@@ -64,11 +65,10 @@ def run_data_layout_probe(output: Path | None, *, write: bool = False) -> int:
         config.save_user()
         history.add_entry(PROBE_SESSION, len(history.get_persistent_entries()) + 1,
                           PROBE_TEXT + " " + layout.variant)
-        if layout.qt_settings_dir is not None:
-            # Only the portable INI in Data; the registry of a real Windows
-            # profile is never written by a qualification probe.
-            settings.setValue(PROBE_SETTING, layout.variant)
-            settings.sync()
+        # Qt metadata is INI below the major home for every variant; the
+        # Windows registry is never written.
+        settings.setValue(PROBE_SETTING, layout.variant)
+        settings.sync()
     reloaded = AppConfig.load()
     entries = [entry for entry in TranscriptHistoryManager(reloaded.history).get_persistent_entries()
                if entry.text.startswith(PROBE_TEXT)]
@@ -81,6 +81,8 @@ def run_data_layout_probe(output: Path | None, *, write: bool = False) -> int:
         observabilityDb=str(DEFAULT_DB_PATH), lefxState=str(default_state_file()),
         qtSettings=settings.fileName(), qtSettingsFormat=settings.format().name,
         qtProbeValue=settings.value(PROBE_SETTING), wrote=write,
+        layout=layout.inventory(),
+        directoriesExist={str(path): path.is_dir() for path in layout.directories},
         environmentOverrides=sorted(name for name in ("VOICESTT_CLIENT_HOME", "VOICESTT_CLIENT_CONFIG")
                                     if os.environ.get(name)))
     _write(output, result)

@@ -29,17 +29,39 @@ from .base import PageAdapter, chain, rejected
 
 SCHEMES = ("wss", "ws")
 PROBE_TEXT = {
-    "ready": "Server erreichbar und kompatibel. Noch nichts gewechselt.",
+    "ready": "Server erreichbar und kompatibel (V2-Anmeldung bestätigt). Noch nichts gewechselt.",
     "invalid_candidate": "Ungültige Serveradresse.",
     "unreachable": "Server nicht erreichbar.",
     "not_live": "Server antwortet, ist aber nicht betriebsbereit (live).",
     "not_ready": "Server ist noch nicht bereit.",
     "protocol_incompatible": "Server spricht ein inkompatibles Protokoll.",
+    "session_rejected": "Server lehnt die Sitzung ab (V2-Anmeldung verweigert).",
+    "session_limit": "Server hat keine freie Sitzung (Limit erreicht); die bestehende Verbindung bleibt aktiv.",
     "metadata_invalid": "Servermetadaten sind ungültig.",
     "profile_repair_required": "Profilwerte wären auf diesem Server nicht gültig; erst korrigieren.",
     "core_unavailable": "Client-Kern nicht verfügbar.",
     "cancelled": "Test abgebrochen.",
 }
+# AP-FINAL-CONNECTION-R03 (WP1): the concrete reason an address is refused
+# before any network access (safe codes from normalize_server_candidate).
+CANDIDATE_TEXT = {
+    "tls_required": "Ungültige Serveradresse: außerhalb dieses Rechners ist wss:// (TLS) erforderlich.",
+    "invalid_scheme": "Ungültige Serveradresse: nur ws:// (lokal) oder wss:// sind erlaubt.",
+    "invalid_port": "Ungültige Serveradresse: Port ungültig.",
+    "invalid_host": "Ungültige Serveradresse: Hostname ungültig.",
+    "credentials_forbidden": "Ungültige Serveradresse: Zugangsdaten in der Adresse sind nicht erlaubt.",
+    "query_or_fragment_forbidden": "Ungültige Serveradresse: Parameter oder Fragmente sind nicht erlaubt.",
+    "unsupported_route": "Ungültiger Endpunkt: nur /ws/v2 wird unterstützt.",
+    "legacy_endpoint_not_supported": "V1-Endpunkt /ws/transcribe wird von diesem Client nicht unterstützt.",
+}
+
+
+def candidate_text(result, default: str) -> str:
+    if getattr(result, "status", None) == "invalid_candidate":
+        return CANDIDATE_TEXT.get(getattr(result, "error", None), default)
+    return default
+
+
 SWITCH_TEXT = {
     "switched": "Server gewechselt und gespeichert.",
     "same_server": "Gleicher Server – Verbindung neu aufgebaut.",
@@ -77,6 +99,34 @@ def candidate_url(value: Any) -> tuple[str, str]:
     return f"{parts.scheme}://{parts.netloc}", parts.path
 
 
+SOURCE_TEXT = {
+    "default": "interne Standardadresse",
+    "packaged": "mitgelieferte Konfiguration",
+    "persistent": "gespeicherte Benutzereinstellung",
+    "user": "ausdrückliche Benutzeränderung (gespeichert)",
+    "env": "Umgebungsvariable VOICESTT_CLIENT_CONFIG (nur diese Laufzeit)",
+    "cli": "Kommandozeile (nur diese Laufzeit)",
+}
+
+
+def config_source_text(config) -> str:
+    """Where the effective address comes from, and what is stored (no secrets)."""
+    try:
+        source = config.setting_source("server", "url")
+    except Exception:
+        source = "default"
+    parts = [f"Adresse aus: {SOURCE_TEXT.get(source, source)}"]
+    layers = getattr(config, "layers", None)
+    if layers is not None and source in ("env", "cli"):
+        stored = layers.value_in("persistent", ("server", "url"))
+        parts.append(f"gespeichert bleibt: {stored}" if stored else "keine Adresse gespeichert")
+    path = getattr(config, "_config_source_path", None)
+    if path:
+        parts.append(f"Konfigurationsdatei: {path}")
+    parts.append("Connection Fallback: " + ("ein" if config.server.connection_fallback else "aus"))
+    return " · ".join(parts)
+
+
 class ConnectionAdapter(PageAdapter):
     def __init__(self, coordinator, host, *, decide: Callable, on_switched: Optional[Callable[[Any], None]] = None):
         super().__init__("connection", coordinator)
@@ -90,10 +140,12 @@ class ConnectionAdapter(PageAdapter):
             self._runtime_context = context
 
     def refresh(self, config, *, emit: bool = True) -> None:
-        self.publish([self.make_report("target", effective=split_server_url(config.server.url))], emit=emit)
+        self.publish([self.make_report("target", effective=split_server_url(config.server.url)),
+                      self.make_report("source", effective=config_source_text(config))], emit=emit)
 
     def describe(self):
-        return AdapterDescription(keys={"target": KeyMeta("connection", writable=True)}, complete=True)
+        return AdapterDescription(keys={"target": KeyMeta("connection", writable=True),
+                                        "source": KeyMeta("string", writable=False)}, complete=True)
 
     def write(self, changes):
         # Only the explicit actions change the connection.
@@ -130,7 +182,7 @@ class ConnectionAdapter(PageAdapter):
     def _start_test(self, completion, base: str, route: str) -> None:
         def done(result) -> None:
             status = getattr(result, "status", "core_unavailable")
-            text = PROBE_TEXT.get(status, "Test fehlgeschlagen.")
+            text = candidate_text(result, PROBE_TEXT.get(status, "Test fehlgeschlagen."))
             diagnosis = getattr(result, "diagnosis", None)
             if diagnosis is not None:
                 text = issue_details(diagnosis)
@@ -166,7 +218,8 @@ class ConnectionAdapter(PageAdapter):
                     self.refresh(self.host.current_config())
                     if self.on_switched is not None:
                         self.on_switched(result)
-                completion.resolve(ActionResult(success, SWITCH_TEXT.get(status, "Wechsel nicht durchgeführt.")))
+                completion.resolve(ActionResult(success, candidate_text(
+                    result, SWITCH_TEXT.get(status, "Wechsel nicht durchgeführt."))))
 
             if not self.host.switch_server(base, route, context=context, choice=choice, drain_choice=drain, done=done):
                 completion.resolve(ActionResult(False, message("core_unavailable")))

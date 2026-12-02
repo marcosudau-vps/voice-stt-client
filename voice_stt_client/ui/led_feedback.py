@@ -21,7 +21,8 @@ import time
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Sequence
 
-from voice_stt_client.core.config import DEFAULT_LOCAL_APP_DIR, LedConfig
+from voice_stt_client.core.config import LedConfig
+from voice_stt_client.core.data_paths import LAYOUT as DATA_LAYOUT
 from voice_stt_client.core.feedback_mapping import LedCall, LedVerb
 from voice_stt_client.core.led_controller import (
     InProcessLedController,
@@ -62,7 +63,7 @@ def default_state_file() -> Path:
     Beside this application's own data rather than in LEFX's default temporary
     directory, which every LEFX on the machine would otherwise share.
     """
-    return DEFAULT_LOCAL_APP_DIR / "lefx" / "background_state.json"
+    return DATA_LAYOUT.data_dir / "lefx" / "background_state.json"
 
 
 class LedFeedback:

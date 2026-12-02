@@ -18,8 +18,11 @@ WARNING = "activation.segmentWatchdogWarningMs"
 REFRESH = "activation.segmentWatchdogRefreshMs"
 SECRET = "synthetic-admin-secret-4711"
 SHORT_SECRET = "mi"  # occurs inside "Admin" of the 401 message
-TABS = ("tab.connection", "tab.general", "tab.session", "tab.audio", "tab.appearance", "tab.feedback",
-        "tab.history", "tab.diagnostics", "tab.admin")
+# AP-FINAL-CONNECTION-R03 (WP9): two areas, element IDs unchanged.
+AREAS = {"area.client": ("tab.connection", "tab.general", "tab.hotkeys", "tab.audio", "tab.appearance",
+                         "tab.feedback", "tab.history", "tab.diagnostics"),
+         "area.server": ("tab.session", "tab.admin")}
+TABS = tuple(tab for tabs in AREAS.values() for tab in tabs)
 
 
 class PageCase(ChildQtCase):
@@ -99,10 +102,13 @@ class PageCase(ChildQtCase):
 class StructureTests(PageCase):
     with_core = False
 
-    def test_catalog_has_nine_tabs_every_binding_and_no_error_diagnostics(self):
+    def test_catalog_has_client_server_areas_every_binding_and_no_error_diagnostics(self):
         from dynamic_settings import Severity
         root = self.session.tree.root
-        self.assertEqual(tuple(child.id for child in root.children), TABS)
+        self.assertEqual(tuple(child.id for child in root.children), tuple(AREAS))
+        self.assertEqual([child.label for child in root.children], ["Client", "Server"])
+        for area in root.children:
+            self.assertEqual(tuple(child.id for child in area.children), AREAS[area.id])
         bindings = self.page.catalog.bindings["entries"]
         for entry_id in bindings:
             self.assertIn(entry_id, self.session.tree.by_id, entry_id)
@@ -127,6 +133,9 @@ class StructureTests(PageCase):
 
     def test_without_core_profile_and_admin_are_unavailable_and_local_stays_usable(self):
         self.pump(lambda: self.state("control.primary_key").status is self.Status.UNAVAILABLE)
+        # Status and message arrive on separate bindings; await both (R04:
+        # seen once as "Wird geladen" under full-suite load).
+        self.pump(lambda: "nicht" in self.state("control.primary_key").message)
         self.assertIn("nicht", self.state("control.primary_key").message)
         self.assertIs(self.state("admin.activation.followupTimeoutMs").status, self.Status.UNAVAILABLE)
         self.assertIs(self.state("local.v2_overlay.appearance.panel_opacity").status, self.Status.CLEAN)

@@ -26,16 +26,22 @@ import asyncio
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 import ipaddress
+import ssl
 from typing import Any, Mapping, Optional
 from urllib.parse import urlsplit
+
+from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidStatus, InvalidURI
 
 from . import protocol_v2 as p
 from .controller import CommandResult
 from .settings_service import (NA_KEYS, SettingsError, SettingsHTTP, read_connection_metadata,
                                read_public_connection_data)
 from .server_metadata import build_identity
-from .v2_connection_diagnosis import ConnectionFailure, ConnectionIssue, ConnectionSeverity
+from .v2_connection_diagnosis import (ConnectionCheck, ConnectionFailure, ConnectionIssue, ConnectionSeverity,
+                                      handshake_refusal, http_failure, network_failure)
 from .v2_profile import migrate_profile
+from .v2_transport import V2TransportConfig, _SameEndpointConnect
+from .version import __commit__, __version__
 
 
 LEGACY_PATH = "/ws/transcribe"
@@ -133,6 +139,9 @@ class ServerProbeResult(CommandResult):
     same_endpoint: bool = False
     handshake_verified: bool = False
     diagnosis: ConnectionIssue | None = None
+    # AP-FINAL-CONNECTION-R03: the candidate's own profile (stored/defaults).
+    profile_source: Optional[str] = None
+    profile_fallbacks: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -196,10 +205,16 @@ def _repairs(profile, schema, requested, catalog):
 
 
 async def probe_server_candidate(http, candidate: ServerCandidate, profile, *, current_url=None,
-                                 timeout=PROBE_TIMEOUT) -> ServerProbeResult:
-    """Bounded public reads of one candidate. Mutates nothing but ``http``."""
+                                 timeout=PROBE_TIMEOUT, origin=None) -> ServerProbeResult:
+    """Bounded public reads of one candidate. Mutates nothing but ``http``.
+
+    ``origin`` (ProfileOrigin) describes the candidate's own profile: a stored
+    profile or the server defaults are checked leniently (fallbacks are
+    reported, nothing blocks); a temporary wish or user value strictly.
+    """
     base = dict(candidate=candidate.url, origin=candidate.origin,
-                same_endpoint=current_url is not None and same_endpoint(current_url, candidate.url))
+                same_endpoint=current_url is not None and same_endpoint(current_url, candidate.url),
+                profile_source=origin.source if origin is not None else None)
     state = dict(base)
 
     def result(success, status, error=None):
@@ -241,7 +256,14 @@ async def probe_server_candidate(http, candidate: ServerCandidate, profile, *, c
         state["identity"] = p._freeze(identity)
         state.update(server_settings_revision=revision, catalog_revision=parsed.revision,
                      wake_backend=requested.get("wakeWord.inferenceBackend"))
-        repairs = _repairs(profile, definitions, requested, parsed)
+        checked = profile
+        if origin is not None and origin.lenient:
+            from .server_profiles import resolve_session_profile, session_part
+            stored = origin.stored if origin.stored is not None else session_part(profile)
+            used, fallbacks = resolve_session_profile(stored, definitions, requested, parsed)
+            checked = type(profile)(**{**deepcopy(profile.__dict__), **used})
+            state["profile_fallbacks"] = tuple(p._freeze(item.as_dict()) for item in fallbacks)
+        repairs = _repairs(checked, definitions, requested, parsed)
         if repairs:
             state["repairs"] = repairs
             return result(False, "profile_repair_required", "profile_repair_required")
@@ -251,3 +273,138 @@ async def probe_server_candidate(http, candidate: ServerCandidate, profile, *, c
         return await asyncio.wait_for(run(), timeout)
     except TimeoutError:
         return result(False, "unreachable", "probe_timeout")
+
+
+_CLOSED_REFUSED = {4400: "invalid_hello", 4406: "protocol_incompatible", 4409: "session_rejected"}
+_CLOSED_TRANSIENT = {4408: "hello_timeout", 1013: "session_limit", 1011: "server_unavailable"}
+
+
+async def probe_server_handshake(candidate: ServerCandidate, *, connector=None,
+                                 connect_timeout=None, admission_timeout=None,
+                                 close_timeout=None) -> ServerProbeResult:
+    """One bounded Hello admission on a throwaway socket (AP-FINAL-CONNECTION-R04, §3).
+
+    Runs only after the HTTP probe succeeded. Opens exactly one temporary V2
+    session with a minimal valid configuration (manual trigger, both runtime
+    suppression bits set — nothing can activate, no PCM, no hotkey, no wake
+    word), waits for hello.accepted, then always closes the session in
+    ``finally`` (including timeout/cancel/refusal) so the slot count returns
+    to baseline. No persistence, no mutation of the running session, no
+    admin key, full TLS verification, no redirects, no retries.
+
+    Success (``ready`` + ``handshake_verified=True``) is the only complete
+    connection proof; HTTP 200 alone never counts. Capacity refusal
+    (1013/``session_limit_reached``) is reported as ``session_limit`` without
+    touching any existing session state.
+    """
+    defaults = V2TransportConfig()
+    connect_timeout = defaults.connect_timeout if connect_timeout is None else connect_timeout
+    admission_timeout = defaults.admission_timeout if admission_timeout is None else admission_timeout
+    close_timeout = defaults.close_timeout if close_timeout is None else close_timeout
+    base = dict(candidate=candidate.url, origin=candidate.origin)
+
+    def result(success, status, error=None, **extra):
+        return ServerProbeResult(success, status, None, **dict(base, error=error, **extra))
+
+    try:
+        hello = p.build_hello(clientVersion=__version__, clientCommit=__commit__,
+                              clientRunId=p.new_id(), manual=True, wakeWord=False, wakeWordIds=[],
+                              suppressManual=True, suppressWakeWord=True)
+    except (p.ProtocolError, TypeError, ValueError):
+        return result(False, "invalid_candidate", "invalid_local_hello")
+    connect = connector if connector is not None else _SameEndpointConnect
+    ws = None
+
+    async def close():
+        nonlocal ws
+        socket, ws = ws, None
+        if socket is None:
+            return
+        try:
+            await asyncio.wait_for(socket.close(), close_timeout)
+        except (TimeoutError, asyncio.CancelledError):
+            raise
+        except Exception:
+            pass
+
+    try:
+        try:
+            ws = await asyncio.wait_for(connect(
+                candidate.url, open_timeout=connect_timeout, close_timeout=close_timeout,
+                ping_interval=defaults.ping_interval, ping_timeout=defaults.ping_timeout,
+                max_size=4 * 1024 * 1024, max_queue=16), connect_timeout)
+        except InvalidStatus as error:
+            failure = http_failure(ConnectionCheck.UPGRADE,
+                                   getattr(error.response, "status_code", 0) or 0, route=p.WEBSOCKET_PATH)
+            return result(False, "unreachable", failure.issue.code, diagnosis=failure.issue)
+        except InvalidURI:
+            return result(False, "invalid_candidate", "invalid_candidate")
+        except InvalidMessage as error:
+            if isinstance(error.__cause__, (OSError, EOFError)):
+                failure = network_failure(ConnectionCheck.UPGRADE, error.__cause__ or error,
+                                          route=p.WEBSOCKET_PATH)
+                return result(False, "unreachable", failure.issue.code, diagnosis=failure.issue)
+            issue = ConnectionIssue(ConnectionCheck.UPGRADE, "invalid_websocket_handshake")
+            return result(False, "unreachable", "invalid_websocket_handshake", diagnosis=issue)
+        except ssl.SSLCertVerificationError:
+            issue = ConnectionIssue(ConnectionCheck.UPGRADE, "tls_verification_failed")
+            return result(False, "unreachable", "tls_verification_failed", diagnosis=issue)
+        except OSError as error:
+            failure = network_failure(ConnectionCheck.UPGRADE, error, route=p.WEBSOCKET_PATH)
+            return result(False, "unreachable", failure.issue.code, diagnosis=failure.issue)
+        try:
+            await asyncio.wait_for(ws.send(p.encode_client_message(hello)), defaults.ack_timeout)
+            raw = await asyncio.wait_for(ws.recv(), admission_timeout)
+        except TimeoutError:
+            issue = ConnectionIssue(ConnectionCheck.HELLO, "hello_timeout", ConnectionSeverity.TEMPORARY)
+            return result(False, "unreachable", "hello_timeout", diagnosis=issue)
+        except ConnectionClosed as error:
+            return _closed_handshake(error)
+        try:
+            answer = p.decode_server_message(raw)
+        except p.HandshakeVersionError as error:
+            server = build_identity(error.server_version, error.server_commit, protocol=error.version)
+            issue = ConnectionIssue(ConnectionCheck.HELLO, "protocol_incompatible",
+                                    server=server, server_protocols=(error.version,))
+            return result(False, "protocol_incompatible", "protocol_incompatible", diagnosis=issue)
+        except p.ProtocolError:
+            issue = ConnectionIssue(ConnectionCheck.HELLO, "invalid_server_protocol")
+            return result(False, "unreachable", "invalid_server_protocol", diagnosis=issue)
+        if isinstance(answer, p.HandshakeRejected):
+            failure = handshake_refusal(answer)
+            code = failure.issue.code
+            status = {"protocol_incompatible": "protocol_incompatible",
+                      "session_limit_reached": "session_limit"}.get(code, "session_rejected")
+            return result(False, status, code, diagnosis=failure.issue)
+        if not isinstance(answer, p.HelloAccepted):
+            issue = ConnectionIssue(ConnectionCheck.HELLO, "unexpected_handshake_message")
+            return result(False, "unreachable", "unexpected_handshake_message", diagnosis=issue)
+        payload = answer.payload
+        identity = build_identity(payload.get("serverVersion"), payload.get("serverCommit"),
+                                  protocol=payload.get("protocolVersion"))
+        return result(True, "ready", handshake_verified=True, live=True, healthy=True, ready=True,
+                      identity=p._freeze(dict(protocolVersion=identity.protocol,
+                                              serverVersion=identity.version,
+                                              serverCommit=identity.commit)))
+    except asyncio.CancelledError:
+        raise
+    finally:
+        await close()
+
+
+def _closed_handshake(error: ConnectionClosed) -> ServerProbeResult:
+    """Classify a close during the handshake wait (mirrors the transport)."""
+    code = error.rcvd.code if error.rcvd is not None else 1006
+    if code in _CLOSED_REFUSED:
+        issue = ConnectionIssue(ConnectionCheck.HELLO, _CLOSED_REFUSED[code], close_code=code)
+        status = {"protocol_incompatible": "protocol_incompatible"}.get(_CLOSED_REFUSED[code], "session_rejected")
+        return ServerProbeResult(False, status, None, error=_CLOSED_REFUSED[code], diagnosis=issue)
+    if code in _CLOSED_TRANSIENT:
+        mapped = _CLOSED_TRANSIENT[code]
+        status = "session_limit" if code == 1013 else "unreachable"
+        severity = ConnectionSeverity.TEMPORARY
+        issue = ConnectionIssue(ConnectionCheck.HELLO, mapped, severity,
+                                close_code=code if code in (1000, 1001, 1006, 1013) else None)
+        return ServerProbeResult(False, status, None, error=mapped, diagnosis=issue)
+    issue = ConnectionIssue(ConnectionCheck.HELLO, "network_lost", ConnectionSeverity.TEMPORARY)
+    return ServerProbeResult(False, "unreachable", None, error="network_lost", diagnosis=issue)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import struct
 import sys
 import tempfile
 import unittest
@@ -17,6 +18,14 @@ from voice_stt_client.core.config import FeedbackConfig
 from voice_stt_client.core.feedback_mapping import SoundCueId, SoundEffect
 MappedSoundEffect = SoundEffect
 from voice_stt_client.ui.feedback import SoundFeedback, application_resource_root, resolve_sound_asset
+
+
+def write_wav(path: Path) -> None:
+    """Minimal valid PCM WAV (AP-FINAL-CONNECTION-R03: the runtime checks the header)."""
+    data = b"\0\0" * 16
+    body = (b"WAVE" + b"fmt " + struct.pack("<IHHIIHH", 16, 1, 1, 16000, 32000, 2, 16)
+            + b"data" + struct.pack("<I", len(data)) + data)
+    path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
 
 
 class FakeSoundEffect(QObject):
@@ -71,7 +80,7 @@ class SoundFeedbackTests(unittest.TestCase):
     def test_mapped_cue_uses_configured_asset_and_volume(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             asset = Path(directory) / "complete.wav"
-            asset.touch()
+            write_wav(asset)
             backend = FakeSoundEffect()
             adapter = SoundFeedback(
                 FeedbackConfig(
@@ -100,16 +109,19 @@ class SoundFeedbackTests(unittest.TestCase):
         failures: list[str] = []
         adapter.failure.connect(failures.append)
 
-        self.assertFalse(adapter.play(SoundEffect(SoundCueId.WARNING)))
-        self.assertFalse(adapter.play(SoundEffect(SoundCueId.WARNING)))
+        # WP5: the missing file is reported once; the cue plays its packaged default.
+        self.assertTrue(adapter.play(SoundEffect(SoundCueId.WARNING)))
+        self.assertTrue(adapter.play(SoundEffect(SoundCueId.WARNING)))
 
-        self.assertEqual(len(failures), 1)
-        self.assertEqual(backend.play_count, 0)
+        self.assertEqual(failures, ["fallback:warning"])
+        self.assertEqual(backend.play_count, 2)
+        self.assertTrue(backend.source_value.toLocalFile().endswith("/debug/warning.wav"))
+        self.assertEqual(adapter.config.warning_sound, "definitely-missing.wav")
 
     def test_backend_exception_is_nonfatal_and_limited(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             asset = Path(directory) / "error.wav"
-            asset.touch()
+            write_wav(asset)
             adapter = SoundFeedback(
                 FeedbackConfig(
                     sounds_enabled=True,
@@ -129,7 +141,7 @@ class SoundFeedbackTests(unittest.TestCase):
             root = Path(directory)
             asset = root / "assets" / "cue.wav"
             asset.parent.mkdir(parents=True)
-            asset.touch()
+            write_wav(asset)
             backend = FakeSoundEffect()
             adapter = SoundFeedback(
                 FeedbackConfig(sounds_enabled=True, start_sound="assets/cue.wav"),
@@ -146,8 +158,8 @@ class SoundFeedbackTests(unittest.TestCase):
     def test_different_cues_use_independent_players(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "start.wav").touch()
-            (root / "stop.wav").touch()
+            write_wav(root / "start.wav")
+            write_wav(root / "stop.wav")
             players: list[FakeSoundEffect] = []
 
             def factory(parent):
@@ -174,7 +186,7 @@ class SoundFeedbackTests(unittest.TestCase):
     def test_apply_config_releases_preloaded_players(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             asset = Path(directory) / "start.wav"
-            asset.touch()
+            write_wav(asset)
             backend = FakeSoundEffect()
             adapter = SoundFeedback(
                 FeedbackConfig(sounds_enabled=True, start_sound=str(asset)),
@@ -190,7 +202,7 @@ class SoundFeedbackTests(unittest.TestCase):
     def test_timeout_tick_can_be_stopped_explicitly(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             asset = Path(directory) / "tick.wav"
-            asset.touch()
+            write_wav(asset)
             backend = FakeSoundEffect()
             adapter = SoundFeedback(
                 FeedbackConfig(sounds_enabled=True, timeout_tick_sound=str(asset)),
@@ -225,7 +237,7 @@ class SoundFeedbackTests(unittest.TestCase):
             frozen_root = Path(directory)
             asset = frozen_root / "voice_stt_client" / "assets" / "feedback_sounds" / "debug" / "start.wav"
             asset.parent.mkdir(parents=True)
-            asset.touch()
+            write_wav(asset)
             with mock.patch.object(sys, "_MEIPASS", str(frozen_root), create=True):
                 self.assertEqual(application_resource_root(), frozen_root / "voice_stt_client")
                 self.assertEqual(

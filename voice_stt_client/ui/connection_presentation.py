@@ -7,6 +7,15 @@ from .overview_state import Indicator, Tone
 
 ISSUES = {
     "network_lost": "Verbindung unterbrochen",
+    # AP-FINAL-CONNECTION-R03 (WP1): network classes while connecting.
+    "dns_resolution_failed": "Servername nicht auflösbar (DNS)",
+    "connection_refused": "Verbindung abgelehnt",
+    "network_unreachable": "Netzwerk nicht erreichbar",
+    "host_unreachable": "Server nicht erreichbar",
+    "connection_reset": "Verbindung vom Gegenüber zurückgesetzt",
+    "tls_handshake_failed": "TLS-Verbindungsaufbau fehlgeschlagen",
+    "config_persistence_failed": "Einstellungen konnten nicht gespeichert werden",
+    "server_profile_failed": "Serverprofil konnte nicht gespeichert werden",
     "connection_timeout": "Zeitlimit beim Verbindungsaufbau",
     "hello_timeout": "Zeitlimit bei der Sitzungsanfrage",
     "http_temporarily_unavailable": "Server vorübergehend nicht verfügbar",
@@ -41,6 +50,67 @@ ISSUES = {
     "core_failure": "Client-Kern ausgefallen",
     "bootstrap_service_required": "Sitzungseinrichtung fehlt",
     "endpoint_restore_failed": "Serverwechsel konnte nicht zurückrollen",
+}
+
+# Status-specific titles: a 502 is a gateway problem, never a protocol (V1) one.
+HTTP_TITLES = {
+    401: "Anmeldung erforderlich (HTTP 401)",
+    403: "Zugriff verweigert (HTTP 403)",
+    404: "V2-Route nicht gefunden (HTTP 404)",
+    405: "Methode an der V2-Route nicht erlaubt (HTTP 405)",
+    408: "Zeitlimit der Anfrage (HTTP 408)",
+    429: "Zu viele Anfragen (HTTP 429)",
+    500: "Interner Serverfehler (HTTP 500)",
+    502: "Gateway-Fehler (HTTP 502)",
+    503: "Dienst nicht verfügbar (HTTP 503)",
+    504: "Gateway-Zeitüberschreitung (HTTP 504)",
+}
+HTTP_EXPLANATIONS = {
+    401: "Der Server oder ein vorgeschalteter Proxy verlangt eine Anmeldung.",
+    403: "Der Server oder ein vorgeschalteter Proxy verweigert den Zugriff.",
+    404: "Unter dieser Adresse gibt es keine V2-Schnittstelle (Route oder Proxy-Konfiguration prüfen).",
+    405: "Die Route existiert, akzeptiert diese Anfrage aber nicht (Proxy-Konfiguration prüfen).",
+    429: "Der Server begrenzt die Anfragen; der Client wartet länger.",
+    500: "Der Server meldet einen internen Fehler.",
+    502: "Der vorgeschaltete Proxy erhält vom V2-Server keine gültige Antwort. "
+         "Das ist kein Protokollkonflikt; der V2-Server ist nicht erreichbar oder nicht gestartet.",
+    503: "Der Server ist vorübergehend nicht verfügbar (Wartung oder Überlast).",
+    504: "Der vorgeschaltete Proxy hat zu lange auf den V2-Server gewartet.",
+}
+CLOSE_TITLES = {
+    1006: "Verbindung ohne Abschluss getrennt (WebSocket 1006)",
+    1011: "Server meldet internen Fehler (WebSocket 1011)",
+    1013: "Server ausgelastet (WebSocket 1013)",
+    4400: "Sitzungsanfrage ungültig (WebSocket 4400)",
+    4406: "Protokoll inkompatibel (WebSocket 4406)",
+    4408: "Zeitlimit bei der Sitzungsanfrage (WebSocket 4408)",
+    4409: "Sitzung abgelehnt (WebSocket 4409)",
+}
+CLOSE_EXPLANATIONS = {
+    1006: "Die Verbindung wurde ohne WebSocket-Abschluss beendet (Netzwerk, Proxy oder Serverneustart).",
+}
+CHECKS = {
+    "endpoint": "Serveradresse",
+    "metadata": "HTTP-Prüfung der Servermetadaten",
+    "profile": "Sitzungsprofil",
+    "upgrade": "WebSocket-Verbindungsaufbau",
+    "hello": "Sitzungsanfrage (Hello)",
+    "bootstrap": "Sitzungseinrichtung",
+    "stream": "Laufende Verbindung",
+    "core": "Client-Kern",
+}
+NETWORK_EXPLANATIONS = {
+    "dns_resolution_failed": "Der Servername konnte nicht in eine Adresse aufgelöst werden (DNS, Tippfehler, offline).",
+    "connection_refused": "Der Server ist erreichbar, aber auf diesem Port nimmt niemand Verbindungen an.",
+    "network_unreachable": "Es gibt keine Netzwerkverbindung zu diesem Ziel.",
+    "host_unreachable": "Der Server ist im Netzwerk nicht erreichbar.",
+    "connection_reset": "Die Verbindung wurde von der Gegenseite oder einem Proxy zurückgesetzt.",
+    "connection_timeout": "Der Server hat nicht rechtzeitig geantwortet.",
+    "tls_verification_failed": "Das Serverzertifikat ist nicht vertrauenswürdig oder passt nicht zur Adresse.",
+    "tls_handshake_failed": "Die verschlüsselte Verbindung konnte nicht aufgebaut werden.",
+    "protocol_incompatible": "Client und Server haben keine gemeinsame Protokollversion.",
+    "session_limit_reached": "Der Server hat keine weitere Sitzung frei.",
+    "session_rejected": "Der Server hat die angeforderte Sitzung abgelehnt.",
 }
 
 PHASES = {
@@ -82,14 +152,40 @@ DETAILS = {
 }
 
 
+def issue_title(issue, default="Verbindungsproblem"):
+    """One title for overview, settings status, tray and test dialog."""
+    if issue.http_status in HTTP_TITLES and issue.code in (
+            "http_temporarily_unavailable", "v2_route_unavailable", "http_access_denied", "unexpected_http_response"):
+        return HTTP_TITLES[issue.http_status]
+    if issue.code in ISSUES:
+        return ISSUES[issue.code]
+    if issue.close_code in CLOSE_TITLES:
+        return CLOSE_TITLES[issue.close_code]
+    return default
+
+
+def issue_explanation(issue):
+    if issue.http_status in HTTP_EXPLANATIONS:
+        return HTTP_EXPLANATIONS[issue.http_status]
+    if issue.code in NETWORK_EXPLANATIONS:
+        return NETWORK_EXPLANATIONS[issue.code]
+    if issue.close_code in CLOSE_EXPLANATIONS:
+        return CLOSE_EXPLANATIONS[issue.close_code]
+    return ""
+
+
 def connection_indicator(view):
     if view is None:
         return Indicator("Client startet", tone=Tone.WARNING)
     issue = view.connection_issue
     if view.ready and issue is None:
+        fallback = getattr(view, "fallback", None)
+        if fallback and fallback.get("state") == "active" and fallback.get("active"):
+            from voice_stt_client.core.connection_fallback import presentation_text
+            return Indicator(presentation_text(fallback, True), tone=Tone.WARNING)
         return Indicator("Verbunden", tone=Tone.SUCCESS)
     if issue:
-        title = ISSUES.get(issue.code, "Verbindungsfehler" if view.connection_error else "Verbindung unterbrochen")
+        title = issue_title(issue, "Verbindungsfehler" if view.connection_error else "Verbindung unterbrochen")
         return Indicator(title, retry_text(view), Tone.ERROR if view.connection_error else Tone.WARNING)
     phase = "stopping" if view.closing else view.transport
     return Indicator(PHASES.get(phase, "Verbindung unbestätigt"),
@@ -121,12 +217,12 @@ def connection_tooltip(view):
 
 
 def issue_details(issue):
-    parts = [ISSUES.get(issue.code, "Verbindungsproblem")]
+    parts = [issue_title(issue)]
     if issue.route:
         parts.append(issue.route)
-    if issue.http_status is not None:
+    if issue.http_status is not None and f"HTTP {issue.http_status}" not in parts[0]:
         parts.append(f"HTTP {issue.http_status}")
-    if issue.close_code is not None:
+    if issue.close_code is not None and f"WebSocket {issue.close_code}" not in parts[0]:
         parts.append(f"WebSocket {issue.close_code}")
     if issue.code == "protocol_incompatible" or issue.server_protocols:
         reported = ", ".join(map(str, issue.server_protocols)) or "unbekannt"

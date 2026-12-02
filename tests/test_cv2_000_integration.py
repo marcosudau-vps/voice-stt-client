@@ -42,11 +42,21 @@ class IntegratedPreferences(unittest.TestCase):
 
 
     def test_cli_profile_argument_reaches_loader_without_touching_runtime(self):
+        # AP-FINAL-CONNECTION-R03: --config is the temporary CLI layer, never
+        # the persistence target; the default file is created first if absent.
         profile = Path("explicit-profile.yaml")
-        with patch.object(app.AppConfig, "load", side_effect=RuntimeError("loader reached")) as loader:
+        with patch("voice_stt_client.core.data_paths.initialize_data_layout", return_value=()) as initialize, \
+                patch.object(app.AppConfig, "load", side_effect=RuntimeError("loader reached")) as loader:
             with self.assertRaisesRegex(RuntimeError, "loader reached"):
                 app.main(["--config", str(profile), "--headless"])
-        loader.assert_called_once_with(profile)
+        initialize.assert_called_once()
+        loader.assert_called_once_with(cli_config=profile, cli_overrides=None, create_default=True)
+        with patch("voice_stt_client.core.data_paths.initialize_data_layout", return_value=()), \
+                patch.object(app.AppConfig, "load", side_effect=RuntimeError("loader reached")) as loader:
+            with self.assertRaisesRegex(RuntimeError, "loader reached"):
+                app.main(["--server-url", "wss://b.example/ws/v2", "--headless"])
+        loader.assert_called_once_with(cli_config=None, cli_overrides={"server": {"url": "wss://b.example/ws/v2"}},
+                                       create_default=True)
 
     def test_explicit_profile_keeps_feature_flags_and_preferences_on_roundtrip(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -68,44 +78,51 @@ class IntegratedPreferences(unittest.TestCase):
             self.assertEqual(loaded.feedback.start_sound, "custom.wav")
             self.assertEqual(loaded.led.brightness, 37)
 
-    def test_environment_profile_never_silently_falls_back_to_legacy(self):
+    def test_environment_profile_is_a_temporary_override_and_never_written(self):
+        # AP-FINAL-CONNECTION-R03: VOICESTT_CLIENT_CONFIG is layer 4. A missing
+        # file is an error (no silent fallback); a save writes only the
+        # changed value into the persistent file, never into the ENV file.
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             selected = root / "selected.yaml"
-            legacy = root / "legacy.yaml"
-            legacy.write_text("overlay:\n  opacity: 0.23\n", encoding="utf-8")
+            persistent = root / "v2" / "config.yaml"
             with patch.dict(os.environ, {"VOICESTT_CLIENT_CONFIG": str(selected)}), patch(
-                "voice_stt_client.core.config.DEFAULT_USER_CONFIG_PATH", selected
-            ), patch("voice_stt_client.core.config.LEGACY_USER_CONFIG_PATH", legacy):
+                "voice_stt_client.core.config.DEFAULT_USER_CONFIG_PATH", persistent
+            ):
                 with self.assertRaises(FileNotFoundError):
                     AppConfig.load()
                 selected.write_text("overlay:\n  opacity: 0.54\n", encoding="utf-8")
                 config = AppConfig.load()
                 self.assertEqual(config.overlay.opacity, 0.54)
+                self.assertEqual(config.setting_source("overlay", "opacity"), "env")
+                config.led.brightness = 41
                 config.save_user()
-            self.assertEqual(legacy.read_text(encoding="utf-8"), "overlay:\n  opacity: 0.23\n")
+                # No file existed: the complete default document plus the one
+                # change is written; the ENV value 0.54 is not part of it.
+                saved = yaml.safe_load(persistent.read_text(encoding="utf-8"))
+                self.assertEqual(saved["led"]["brightness"], 41)
+                self.assertNotEqual(saved["overlay"]["opacity"], 0.54)
+                self.assertNotIn("health_url", saved["server"])
+                self.assertEqual(saved["config_schema_version"], 1)
+            self.assertEqual(selected.read_text(encoding="utf-8"), "overlay:\n  opacity: 0.54\n")
 
-    def test_existing_legacy_history_is_read_in_place_without_loss(self):
+    def test_legacy_history_is_never_read_or_touched(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             legacy = root / "local" / "RealtimeSTT_Client" / "transcript_history.db"
+            v1 = root / "client" / "data" / "transcript_history.db"
             config = AppConfig().history
             config.persistent.store_all = True
-            first = TranscriptHistoryManager(config, db_path=legacy)
-            entry = first.add_entry("legacy-session", 1, "synthetic migration fixture")
-            before = legacy.read_bytes()
-            with patch.dict(os.environ, {"LOCALAPPDATA": str(root / "local")}), patch(
-                "voice_stt_client.core.history.Path.home", return_value=root / "home"
-            ):
-                with patch.dict(os.environ):
-                    os.environ.pop("VOICESTT_CLIENT_HOME", None)
-                    loaded = TranscriptHistoryManager(config)
-            # Windows hosted runners may expose TEMP through an 8.3 alias.
-            # Verify the same existing file, not its spelling.
-            self.assertTrue(loaded.db_path.samefile(legacy))
-            self.assertEqual(loaded.get_persistent_entries()[0].id, entry.id)
-            self.assertEqual(legacy.read_bytes(), before)
-            self.assertFalse((root / "home" / ".voice-stt").exists())
+            for path in (legacy, v1):
+                TranscriptHistoryManager(config, db_path=path).add_entry("old-session", 1, "synthetic fixture")
+            before = {path: path.read_bytes() for path in (legacy, v1)}
+            with patch.dict(os.environ, {"LOCALAPPDATA": str(root / "local"),
+                                         "VOICESTT_CLIENT_HOME": str(root / "client")}):
+                loaded = TranscriptHistoryManager(config)
+            expected = root / "client" / "v2" / "data" / "transcript_history.db"
+            self.assertEqual(loaded.db_path, expected)
+            self.assertEqual(loaded.get_persistent_entries(), [])
+            self.assertEqual({path: path.read_bytes() for path in (legacy, v1)}, before)
 
     def test_feature_pr_ci_tests_namespace_build_and_installed_wheel(self):
         root = Path(__file__).resolve().parents[1]

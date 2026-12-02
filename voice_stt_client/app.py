@@ -86,9 +86,13 @@ def build_argument_parser() -> argparse.ArgumentParser:
         "--config",
         type=Path,
         help=(
-            "use this YAML configuration instead of the default layered "
-            "configuration"
+            "temporary YAML override (highest layer) for this run; the saved "
+            "configuration stays authoritative and is never overwritten"
         ),
+    )
+    parser.add_argument(
+        "--server-url",
+        help="temporary V2 server address (wss://host/ws/v2) for this run; not saved",
     )
     parser.add_argument(
         "--headless",
@@ -140,16 +144,27 @@ def main(argv: Optional[list[str]] = None) -> int:
         from voice_stt_client.data_layout_probe import run_data_layout_probe
         return run_data_layout_probe(args.verification_output, write=args.verification_write)
 
-    # Portable creates and proves its Data folder before anything is read or
-    # written; an unusable location stops here instead of falling back.
-    from voice_stt_client.core.data_paths import LAYOUT, DataPathError, ensure_data_home
+    # Every variant creates and proves its major home and all category folders
+    # before anything is read or written; an unusable location stops here
+    # instead of falling back (AP-FINAL-CONNECTION-R03, WP3/WP4).
+    from voice_stt_client.core.data_paths import LAYOUT, DataPathError, initialize_data_layout
     try:
-        ensure_data_home(LAYOUT)
+        initialize_data_layout(LAYOUT)
     except DataPathError as exc:
         report_startup_error(str(exc))
         return EXIT_DATA_PATH_ERROR
 
-    config = AppConfig.load(args.config)
+    cli_overrides = {"server": {"url": args.server_url}} if args.server_url else None
+    try:
+        config = AppConfig.load(cli_config=args.config, cli_overrides=cli_overrides, create_default=True)
+    except FileNotFoundError as exc:
+        report_startup_error(str(exc))
+        return EXIT_DATA_PATH_ERROR
+    except OSError as exc:
+        path = getattr(exc, "filename", None) or LAYOUT.config_path
+        report_startup_error(f"Die Konfiguration kann nicht angelegt oder gelesen werden: {path}\n"
+                             "Es wird kein anderer Speicherort verwendet.")
+        return EXIT_DATA_PATH_ERROR
 
     # OBS-030 (AR-5/AR-6, FD-R4/OD-22): the manager needs config.logging, so
     # it cannot start before AppConfig.load(); its lifetime is owned here in

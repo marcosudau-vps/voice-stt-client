@@ -27,12 +27,13 @@ from .observability.ingress import NULL_INGRESS
 from .server_metadata import build_identity
 from .v2_connection_diagnosis import (
     ConnectionCheck as Check, ConnectionFailure, ConnectionIssue, ConnectionSeverity as Severity,
-    handshake_refusal, http_failure,
+    handshake_refusal, http_failure, network_failure,
 )
 from .version import __version__, __commit__
 
 
-DEFAULT_V2_URL = "wss://stt.voice.marcosudau.com/ws/v2"
+# The single default lives in core/config.py (AP-FINAL-CONNECTION-R03, §63).
+from .config import DEFAULT_SERVER_URL as DEFAULT_V2_URL  # noqa: E402
 # Import once per process, shared by all transport objects and reconnects.
 CLIENT_RUN_ID = p.new_id()
 _UPGRADE_STATUS_ERRORS = (InvalidStatus,) + tuple(
@@ -291,8 +292,17 @@ class V2STTSession:
                 except TimeoutError:
                     check = self._current_check()
                     failure = self._temporary(check, "hello_timeout" if check == Check.HELLO else "connection_timeout")
-                except (OSError, TransportLost):
+                except TransportLost:
                     failure = self._temporary(self._current_check(), "network_lost")
+                except OSError as exc:
+                    # AP-FINAL-CONNECTION-R03: DNS, refused, unreachable, reset
+                    # and TLS handshake are distinguishable while connecting;
+                    # an established connection that drops stays network_lost.
+                    check = self._current_check()
+                    if check == Check.UPGRADE:
+                        failure = network_failure(check, exc, route=p.WEBSOCKET_PATH)
+                    else:
+                        failure = self._temporary(check, "network_lost")
                 else:
                     failure = self._temporary(Check.STREAM, "network_lost")
                 if self._stop.is_set():

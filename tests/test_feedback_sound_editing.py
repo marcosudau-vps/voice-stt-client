@@ -487,7 +487,9 @@ class ReferencesAndResolution(unittest.TestCase):
         self.assertEqual(options["extensions"], RUNTIME_SOUND_EXTENSIONS)
         self.assertEqual(options["bundled_path"], BUNDLED_SOUND_ROOT)
         self.assertTrue(Path(options["resource_root"]).is_absolute())
-        self.assertEqual(options["additional_paths"], ())
+        # AP-FINAL-CONNECTION-R03 (WP5): the client's own sounds/ folder is scanned.
+        from voice_stt_client.core.feedback_sound_editing import user_sound_root
+        self.assertEqual(options["additional_paths"], (str(user_sound_root()),))
         self.assertIsNone(options["env_variable"])
         self.assertFalse(options["auto_play"])
         self.assertEqual(options["volume"], 0.5)
@@ -581,11 +583,14 @@ class RuntimePlayerIntegration(unittest.TestCase):
         self.addCleanup(feedback.deleteLater)
         failures = []
         feedback.failure.connect(failures.append)
-        self.assertFalse(feedback.play(SoundEffect(SoundCueId.START)))
-        self.assertFalse(feedback.play(SoundEffect(SoundCueId.START)))
-        self.assertFalse(feedback.play(SoundEffect(SoundCueId.STOP)))
-        self.assertEqual(failures, ["invalid:start", "invalid:stop"])
-        self.assertEqual(players, [])
+        # WP5: an unusable stored value never escapes; the cue plays its default.
+        self.assertTrue(feedback.play(SoundEffect(SoundCueId.START)))
+        self.assertTrue(feedback.play(SoundEffect(SoundCueId.START)))
+        self.assertTrue(feedback.play(SoundEffect(SoundCueId.STOP)))
+        self.assertEqual(failures, ["fallback:start", "fallback:stop"])
+        self.assertEqual([player.source_value.toLocalFile().rsplit("/", 1)[-1] for player in players],
+                         ["start.wav", "stop.wav"])
+        self.assertEqual(feedback.config.start_sound, "../../escape.wav")
         with self.assertRaises(ValueError):
             resolve_sound_asset("../escape.wav")
 

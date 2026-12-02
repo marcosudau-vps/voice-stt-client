@@ -63,7 +63,7 @@ class RuntimeRetirement(unittest.TestCase):
 
     def test_packaged_defaults_have_v2_endpoint_and_no_timer_wishes(self):
         config = AppConfig.load(user_path=Path(tempfile.gettempdir())/'ap110-absent-config.yaml')
-        self.assertEqual(config.server.url, 'wss://stt.voice.marcosudau.com/ws/v2')
+        self.assertEqual(config.server.url, 'wss://voice-stt-server.marcosudau.com/ws/v2')
         self.assertEqual(runtime_profile(config).desired_settings, {})
         self.assertEqual(v2_endpoint('wss://example/ws/transcribe?mode=wake'), 'wss://example/ws/v2')
         self.assertEqual(v2_endpoint('wss://example/other'), 'wss://example/other')

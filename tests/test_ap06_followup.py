@@ -116,24 +116,26 @@ class TestSessionConfigAndMetadata(unittest.TestCase):
                 config = AppConfig.load(user_path=user)
             self.assertTrue(config.overlay.enabled)
 
-    def test_legacy_user_config_is_fallback_only(self):
+    def test_legacy_user_config_is_never_read(self):
+        # AP-FINAL-CONNECTION-R03: V2 reads only its own major home; the V1
+        # file and the historical %LOCALAPPDATA% file are never a fallback.
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             project = root / "project.yaml"
-            current = root / "current.yaml"
-            legacy = root / "legacy.yaml"
+            current = root / "v2" / "config.yaml"
+            for legacy in (root / "config.yaml", root / "local" / "RealtimeSTT Client" / "config.yaml"):
+                legacy.parent.mkdir(parents=True, exist_ok=True)
+                legacy.write_text("overlay:\n  enabled: true\n", encoding="utf-8")
             project.write_text("overlay:\n  enabled: false\n", encoding="utf-8")
-            legacy.write_text("overlay:\n  enabled: true\n", encoding="utf-8")
             with (
                 patch("voice_stt_client.core.config.DEFAULT_CONFIG_PATH", project),
                 patch("voice_stt_client.core.config.DEFAULT_USER_CONFIG_PATH", current),
-                patch("voice_stt_client.core.config.LEGACY_USER_CONFIG_PATH", legacy),
+                patch.dict("os.environ", {"LOCALAPPDATA": str(root / "local")}),
             ):
-                self.assertTrue(AppConfig.load().overlay.enabled)
-                current.write_text(
-                    "overlay:\n  enabled: false\n", encoding="utf-8"
-                )
                 self.assertFalse(AppConfig.load().overlay.enabled)
+                current.parent.mkdir()
+                current.write_text("overlay:\n  enabled: true\n", encoding="utf-8")
+                self.assertTrue(AppConfig.load().overlay.enabled)
 
 
 WINDOW = 0.25

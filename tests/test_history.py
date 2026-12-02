@@ -719,7 +719,10 @@ class TestTranscriptHistoryManager(unittest.TestCase):
             persistent=HistoryPersistentConfig(enabled=True, db_path=None)
         )
         manager_p3 = TranscriptHistoryManager(config_p3)
-        expected_default = Path.home() / ".voice-stt" / "client" / "data" / "transcript_history.db"
+        # AP-FINAL-CONNECTION-R03 (WP3): <client root>/v<major>/data, never the V1 root.
+        from voice_stt_client.core.data_paths import LAYOUT
+        expected_default = (Path.home() / ".voice-stt" / "client" / f"v{LAYOUT.major}" / "data"
+                            / "transcript_history.db")
         self.assertEqual(manager_p3.db_path.resolve(), expected_default.resolve())
 
 

@@ -19,13 +19,20 @@ PYPI = "https://pypi.org/pypi/dynamic-settings-widget/1.2.0/json"
 
 
 def public_wheel_url() -> str:
-    with urlopen(PYPI, timeout=20) as response:
-        files = json.load(response)["urls"]
+    """Exact public PyPI file URL. Raises LookupError when the qualified DSW
+    wheel is not published; HTTP/URL errors propagate for network failures."""
+    try:
+        with urlopen(PYPI, timeout=20) as response:
+            files = json.load(response)["urls"]
+    except HTTPError as error:
+        raise ConnectionError(f"public PyPI request failed with HTTP {error.code}") from error
+    except URLError as error:
+        raise ConnectionError("public PyPI is unreachable") from error
     for item in files:
         if (item["filename"] == WHEEL and not item["yanked"]
                 and item["digests"]["sha256"] == SHA256):
             return item["url"]
-    raise ValueError("Public PyPI does not offer the qualified DSW 1.2.0 wheel.")
+    raise LookupError("Public PyPI does not offer the qualified DSW 1.2.0 wheel.")
 
 
 def download(url: str) -> bytes:
@@ -66,8 +73,11 @@ def main() -> int:
         return 0
     except HTTPError as error:
         print(f"DSW 1.2.0 delivery failed with HTTP {error.code}.", file=sys.stderr)
-    except (URLError, OSError):
-        print("Could not access the selected DSW 1.2.0 wheel.", file=sys.stderr)
+    except (URLError, OSError, ConnectionError) as error:
+        # Never print secret URLs; the kind of failure is enough to act on.
+        print(f"Could not access the selected DSW 1.2.0 wheel ({type(error).__name__}).", file=sys.stderr)
+    except LookupError as error:
+        print(f"{error}", file=sys.stderr)
     except ValueError:
         print("The selected DSW 1.2.0 wheel does not match the qualified input.", file=sys.stderr)
     except subprocess.CalledProcessError:

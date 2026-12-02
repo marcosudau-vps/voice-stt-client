@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Optional, Sequence
 from uuid import uuid4
 
-from voice_stt_client.core.config import DEFAULT_LOCAL_APP_DIR, is_inside_user_profile
+from voice_stt_client.core.config import DEFAULT_LOG_DIR, is_inside_user_profile
 
 from .health import LoggingHealthState, LoggingInternalHealth, emergency
 from .ingress import NULL_INGRESS, ObservabilityIngress
@@ -28,7 +28,8 @@ from .sinks.jsonl_file import JsonlSink
 from .storage.sqlite import OpenResult, SQLiteLogStore
 from .worker import LoggingWorker
 
-DEFAULT_DB_PATH = DEFAULT_LOCAL_APP_DIR / "observability.sqlite3"
+# AP-FINAL-CONNECTION-R03: diagnostics belong to the logs category folder.
+DEFAULT_DB_PATH = DEFAULT_LOG_DIR / "observability.sqlite3"
 DEFAULT_SINK_SUBDIR = "observability"
 
 
@@ -167,7 +168,7 @@ class ObservabilityManager:
         if self._log_dir:
             default_sink_dir = Path(self._log_dir) / DEFAULT_SINK_SUBDIR
         else:
-            default_sink_dir = DEFAULT_LOCAL_APP_DIR / "logs" / DEFAULT_SINK_SUBDIR
+            default_sink_dir = DEFAULT_LOG_DIR / DEFAULT_SINK_SUBDIR
         resolved_sink_dir = self._resolve_profile_path(
             sink_dir, default_sink_dir, "file_sink_dir"
         )

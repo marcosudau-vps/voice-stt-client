@@ -25,6 +25,7 @@ from .v2_transport import V2TransportState
 from .server_metadata import build_identity
 from .v2_connection_diagnosis import (
     ConnectionCheck as Check, ConnectionFailure, ConnectionIssue, ConnectionSeverity as Severity, http_failure,
+    classify_network_error,
 )
 
 
@@ -181,11 +182,16 @@ class SettingsHTTP:
             raise
         except (URLError, OSError, ValueError, IncompleteRead) as error:
             cause = error.reason if isinstance(error, URLError) else error
+            # AP-FINAL-CONNECTION-R03: keep the stable code, carry the class.
+            network = classify_network_error(error) if isinstance(error, (URLError, OSError)) else "network_lost"
+            issue = ConnectionIssue(Check.METADATA, network, Severity.ERROR
+                                    if network == "tls_verification_failed" else Severity.TEMPORARY)
             if isinstance(cause, ssl.SSLCertVerificationError):
-                raise SettingsError("http_tls_verification_failed") from None
+                raise SettingsError("http_tls_verification_failed", issue=issue) from None
             if method == "GET" and isinstance(cause, TimeoutError):
-                raise SettingsError("http_timeout") from None
-            raise SettingsError("http_outcome_unknown" if method != "GET" else "http_unavailable") from None
+                raise SettingsError("http_timeout", issue=issue) from None
+            raise SettingsError("http_outcome_unknown" if method != "GET" else "http_unavailable",
+                                issue=issue) from None
 
 
 @dataclass(frozen=True)
@@ -216,12 +222,18 @@ async def read_public_connection_data(http, path, *, optional=False):
     except TimeoutError:
         raise ConnectionFailure(ConnectionIssue(Check.METADATA, "connection_timeout", Severity.TEMPORARY,
                                                 route=path)) from None
-    except OSError:
-        raise ConnectionFailure(ConnectionIssue(Check.METADATA, "network_lost", Severity.TEMPORARY,
+    except OSError as error:
+        code = classify_network_error(error)
+        raise ConnectionFailure(ConnectionIssue(Check.METADATA, code, Severity.ERROR if code ==
+                                                "tls_verification_failed" else Severity.TEMPORARY,
                                                 route=path)) from None
     except SettingsError as error:
         code, severity = _READ_FAILURES.get(error.code, ("invalid_metadata", Severity.ERROR))
         detail = error.code if error.code in _READ_FAILURES else None
+        if (error.issue is not None and error.code in ("http_unavailable", "http_timeout")
+                and error.issue.code not in ("network_lost",)):
+            # Same severity class, finer cause (DNS, refused, unreachable ...).
+            code = error.issue.code
         status = error.status
         raise ConnectionFailure(ConnectionIssue(Check.METADATA, code, severity,
             http_status=status if type(status) is int and 100 <= status <= 599 else None,
@@ -431,6 +443,44 @@ class SettingsReport:
     catalog_stale: bool
 
 
+@dataclass(frozen=True)
+class ProfileApplyIntent:
+    """Immutable explicit revisions and schema defaults captured for one attempt.
+
+    The settings service does not own profile persistence; the runtime supplies
+    the intent synchronously at the point where the wire request is formed.
+    """
+    wishes: tuple
+    defaults: Mapping
+    reset_values: Mapping
+
+
+@dataclass(frozen=True)
+class SessionApplyRecord:
+    """Verified outcome of one session apply (AP-FINAL-CONNECTION-R04, RR-001).
+
+    Captured synchronously at verification, before any further await, so a
+    later profile mutation cannot leak into it. ``confirmed`` holds the
+    authoritative requested values of the fields this apply sent and the
+    server verified; ``requested`` the full authoritative requested map for
+    same-value checks. ``no_change`` marks the authoritative no-op path.
+    Consumed exactly once via ``take_last_apply`` (lease path) or returned
+    by ``bootstrap`` (bootstrap path); a failed apply leaves no record.
+    """
+    generation: int
+    session_id: str | None
+    url: str | None
+    settings_revision: int | None
+    base_revision: int | None
+    confirmed: Mapping
+    requested: Mapping
+    changes: tuple
+    no_change: bool
+    profile_intent: ProfileApplyIntent | None = None
+    configured_trigger: Mapping | None = None
+    wake_selection: tuple = ()
+
+
 class SettingsService:
     """Attach once before run, then supply bootstrap to V2MediaConnection.
 
@@ -447,6 +497,9 @@ class SettingsService:
         if type(snapshot_timeout) not in (float, int) or not math.isfinite(snapshot_timeout) or snapshot_timeout <= 0:
             raise SettingsError("invalid_snapshot_timeout")
         self.session, self.profile = session, profile
+        # AP-FINAL-CONNECTION-R03: provenance of the session part (server
+        # profile, server defaults, temporary wish or explicit user change).
+        self.profile_origin = None
         if http is None:
             try:
                 http = SettingsHTTP(session.config.url)
@@ -471,6 +524,8 @@ class SettingsService:
         self._session_refresh_task = None
         self._refresh_requested = False
         self.last_metadata_error = None
+        self._last_apply = None
+        self.capture_profile_intent = None
         self.on_report = None
         from .model_admin import ModelAdminService
         self.models = ModelAdminService(self)
@@ -618,6 +673,16 @@ class SettingsService:
         await self.load_metadata(preflight=True)
         session.confirm_preflight_metadata()
         profile = self.profile
+        origin = self.profile_origin
+        if origin is not None and origin.lenient:
+            # Stored profile or server defaults: validate against *this*
+            # server; unusable values fall back per parameter/group and are
+            # reported. The stored original stays unchanged.
+            from .server_profiles import resolve_session_profile, session_part
+            base = origin.stored if origin.stored is not None else session_part(profile)
+            used, fallbacks = resolve_session_profile(base, self.schema, self.server_requested, self.catalog)
+            profile = V2Profile(**{**deepcopy(profile.__dict__), **used})
+            self.profile_origin = replace(origin, fallbacks=fallbacks)
         try:
             profile = migrate_profile({"v2_profile": profile.__dict__}, self.catalog)
             profile.require_ready()
@@ -727,20 +792,46 @@ class SettingsService:
         return result
 
     async def apply_session(self, binding=None):
-        """At most one conflict recomputation with a fresh transport commandId."""
+        """At most one conflict recomputation with a fresh transport commandId.
+
+        Returns the settings report (unchanged interface). On success the
+        verified apply is additionally captured as ``SessionApplyRecord``
+        (same synchronous section as the verification, before any further
+        await); a failed apply leaves no record. Consume via
+        ``take_last_apply`` (lease path); ``bootstrap`` returns it.
+        """
         binding = binding or self.session.binding
         if binding is None:
             raise TransportLost("settings session unavailable")
         async with self._session_lock:
+            self._last_apply = None
             self._guard(binding.generation, binding)
             for attempt in range(2):
                 snapshot = await self.refresh_session(binding)
-                desired = deepcopy(self.profile.desired_settings)
+                profile = self.profile
+                desired = deepcopy(profile.desired_settings)
+                intent = (self.capture_profile_intent(binding, profile)
+                          if self.capture_profile_intent is not None else None)
+                if intent is not None:
+                    # An explicitly removed preference resets the live server
+                    # value too; absence from the desired map alone is no PATCH.
+                    desired.update(p._thaw(intent.reset_values))
                 changes = {key: value for key, value in desired.items() if key in NA_KEYS
                            and p._thaw(snapshot.payload["requestedSettings"].get(key)) != value}
                 if not changes:
+                    self._last_apply = SessionApplyRecord(
+                        binding.generation, binding.session_id,
+                        getattr(self.session.config, "url", None),
+                        snapshot.settingsRevision, snapshot.settingsRevision,
+                        p._freeze({}), p._freeze(snapshot.payload["requestedSettings"]),
+                        (), True, intent,
+                        snapshot.payload.get("trigger", {}).get("configured", {}),
+                        tuple(snapshot.payload["effectiveSettings"].get("wakeWord.selection", ())))
                     return self.report()
                 self._validate_changes(changes, "session", desired)
+                # The apply wishes and their binding belong to this synchronous
+                # section; the record below must stem from this very attempt.
+                base_revision, sent = snapshot.settingsRevision, dict(changes)
                 result = await self._command(binding, p.CommandType.SETTINGS_PATCH,
                     baseSettingsRevision=snapshot.settingsRevision, changes=changes)
                 if result.ack.result == p.AckResult.SETTINGS_REVISION_CONFLICT:
@@ -751,15 +842,41 @@ class SettingsService:
                     raise SettingsError("session_settings_rejected")
                 confirmed = await self.refresh_session(binding)
                 if confirmed.settingsRevision < result.ack.settingsRevision or any(
-                        p._thaw(confirmed.payload["requestedSettings"].get(key)) != value for key, value in changes.items()):
+                        p._thaw(confirmed.payload["requestedSettings"].get(key)) != value for key, value in sent.items()):
                     raise SettingsError("settings_not_confirmed")
                 # New wishes received during an await are pending, not claimed applied.
+                requested = p._freeze(confirmed.payload["requestedSettings"])
+                self._last_apply = SessionApplyRecord(
+                    binding.generation, binding.session_id,
+                    getattr(self.session.config, "url", None),
+                    confirmed.settingsRevision, base_revision,
+                    p._freeze({key: p._thaw(requested.get(key)) for key in sent}),
+                    requested, tuple(sorted(sent)), False, intent,
+                    confirmed.payload.get("trigger", {}).get("configured", {}),
+                    tuple(confirmed.payload["effectiveSettings"].get("wakeWord.selection", ())))
                 return self.report()
 
+    def take_last_apply(self):
+        """Return and clear the last verified apply record (same loop only).
+
+        The lease path calls this synchronously right after its own
+        ``apply_session``; no other task can interleave, so the record
+        belongs to this apply. Returns None when the last apply failed or
+        was already consumed.
+        """
+        record, self._last_apply = self._last_apply, None
+        return record
+
     async def bootstrap(self, session, binding):
-        """Media owns availability first; transport restores desired pauses last."""
+        """Media owns availability first; transport restores desired pauses last.
+
+        Returns the verified apply record for the confirmed binding, so the
+        caller can persist exactly the confirmed changes (RR-001). Raises on
+        any unconfirmed state; a failed bootstrap leaves no record behind.
+        """
         try:
             report = await self.apply_session(binding)
+            record = self.take_last_apply()
         except SettingsError as error:
             if error.code == "settings_snapshot_timeout":
                 raise TimeoutError("settings_snapshot_timeout") from None
@@ -773,6 +890,7 @@ class SettingsService:
         if report.pending and any(key in NA_KEYS for key in report.pending):
             raise ConnectionFailure(ConnectionIssue(Check.BOOTSTRAP, "bootstrap_configuration_error",
                                                     detail="bootstrap_settings_not_effective"))
+        return record
 
     async def read_server(self):
         generation = self.session.generation
@@ -872,7 +990,7 @@ class SettingsService:
                     raise SettingsError("admin_check_not_no_change")
                 return revision
 
-    async def rebind_origin(self, http, profile):
+    async def rebind_origin(self, http, profile, origin=None):
         """Bind a stopped transport's settings authority to another origin.
 
         Waits for in-flight metadata loads and admin transactions of the old
@@ -888,6 +1006,7 @@ class SettingsService:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             self.http, self.profile = http, deepcopy(profile)
+            self.profile_origin = origin
             self.schema, self.server_revision = {}, None
             self._server_values_scope = None
             self._admission_identity = None

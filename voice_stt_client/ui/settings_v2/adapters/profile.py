@@ -39,7 +39,33 @@ from .server_values import describe_value, key_meta, less_than_conflict, to_page
 CONTROL_PREFIX, SESSION_PREFIX = "control.", "session."
 FLAGS = {"profile.manual": ("manual", "manual"), "profile.wake_word": ("wake_word", "wakeWord")}
 REPAIR_KEY = "profile.repair_confirmed"
-STATUS_KEYS = ("status.trigger", "status.session", "status.server")
+STATUS_KEYS = ("status.trigger", "status.session", "status.server", "status.profile")
+PROFILE_SOURCE_TEXT = {
+    "stored": "gespeichertes Serverprofil",
+    "server_default": "Serverstandard (noch kein Profil gespeichert)",
+    "override": "temporärer Override (nur diese Laufzeit)",
+    "user": "ausdrückliche Benutzeränderung (gespeichert)",
+}
+
+
+def profile_status_text(v) -> str:
+    origin = getattr(v, "profile_origin", None) if v is not None else None
+    if not origin:
+        if v is not None and getattr(v, "connected_ready", False):
+            return f"Server: {v.origin} · Quelle: nicht ermittelt"
+        return "Keine betriebsbereite Verbindung – kein Serverprofil aktiv."
+    parts = [f"Server: {origin.get('url')}",
+             "Quelle: " + PROFILE_SOURCE_TEXT.get(origin.get("source"), str(origin.get("source")))]
+    if origin.get("updatedAt"):
+        parts.append(f"gespeichert am {origin['updatedAt']}")
+    status = origin.get("loadStatus")
+    if status in ("invalid", "unreadable", "newer_schema"):
+        parts.append("gespeichertes Profil nicht lesbar – Serverstandard verwendet, Datei unverändert")
+    fallbacks = origin.get("fallbacks") or ()
+    if fallbacks:
+        parts.append("Ersatzwerte: " + ", ".join(
+            f"{f.get('key')} ({f.get('reason')})" for f in fallbacks))
+    return " · ".join(parts)
 SELECTION = "wakeWord.selection"
 REPAIRABLE = ("wake_words", "session.mode", "session.trigger_flags", "hotkey", *NA_KEYS)
 CONTROL_FIELDS = tuple(ControlConfig.__dataclass_fields__)
@@ -191,7 +217,8 @@ class ProfileAdapter(PageAdapter):
         server = f"{v.origin}" + (" · Metadatenfehler: " + str(v.metadata_error) if v.metadata_error else "")
         return [self.make_report("status.trigger", effective=trigger),
                 self.make_report("status.session", effective=session),
-                self.make_report("status.server", effective=server)]
+                self.make_report("status.server", effective=server),
+                self.make_report("status.profile", effective=profile_status_text(v))]
 
     # -- worker threads ------------------------------------------------------------------
     def describe(self):
@@ -355,9 +382,21 @@ class ProfileAdapter(PageAdapter):
             if not completion.active or current() is None:
                 return
             choice, drain = plan
+            # The full candidate contains readback values and possibly runtime
+            # overrides. Only these explicitly submitted session fields are
+            # persistence wishes, even for an explicit same-value confirmation.
+            session_fields = []
+            for key in keys:
+                if key in FLAGS:
+                    session_fields.append(FLAGS[key][0])
+                elif key == SESSION_PREFIX + SELECTION:
+                    session_fields.append("wake_word_ids")
+                elif key.startswith(SESSION_PREFIX) and key[len(SESSION_PREFIX):] in NA_KEYS:
+                    session_fields.append(("desired", key[len(SESSION_PREFIX):]))
             payload = dict(profile=profile, context=context, choice=choice, drain_choice=drain, repair_fields=repairs,
                            expected_profile=expected.profile, expected_session_revision=expected.settings.session_revision,
-                           expected_catalog_revision=expected.settings.catalog_revision)
+                           expected_catalog_revision=expected.settings.catalog_revision,
+                           session_fields=tuple(session_fields))
             if not self.lease.send("apply_profile", payload, lambda reply: completion.resolve(
                     self._results(reply, profile, keys))):
                 completion.resolve(rejected_keys(keys, message("lease_unavailable"), WriteStatus.FAILED, self.current))

@@ -68,6 +68,8 @@ class SettingsUIView:
     pause: PauseView
     # Admin engine/model facet: only a verified lease ever carries a snapshot.
     models: ModelsView | None = None
+    # AP-FINAL-CONNECTION-R03: server profile provenance and fallbacks.
+    profile_origin: Mapping | None = None
 
 
 class SettingsUISession:
@@ -79,7 +81,8 @@ class SettingsUISession:
     never invents a successful save when the port is missing.
     """
     def __init__(self, settings, controls, mirror_connection, *, credential_store=None,
-                 persist_profile=None, wait_timeout=30):
+                 persist_profile=None, wait_timeout=30, confirm_profile=None,
+                 persist_profile_fields=None):
         if settings.session is not controls.session or controls.mirror_connection is not mirror_connection:
             raise ValueError("settings UI services must share one transport and mirror")
         if not 0 < wait_timeout <= 300:
@@ -88,6 +91,12 @@ class SettingsUISession:
         self.origin = settings.http.origin
         self.store = credential_store or CredentialStore()
         self.persist_profile = persist_profile
+        self.persist_profile_fields = persist_profile_fields
+        # Called with the binding and the verified apply record after the
+        # server confirmed a session apply on the same connection; persists
+        # the URL-bound server profile. The record may be None (nothing
+        # verifiable) — then nothing is confirmed or stored.
+        self.confirm_profile = confirm_profile
         self.wait_timeout = wait_timeout
         self.active = True
         self._key = None
@@ -146,7 +155,8 @@ class SettingsUISession:
             self.settings.last_metadata_error,
             freeze(view.trigger.get("configured", {}) if ready else {}),
             tuple(view.effective_settings.get("wakeWord.selection", ())) if ready else (),
-            ready, self.controls.pause_view, self._models_view(generation))
+            ready, self.controls.pause_view, self._models_view(generation),
+            freeze(self.settings.profile_origin.as_view()) if getattr(self.settings, "profile_origin", None) else None)
 
     def _models_view(self, generation):
         if self._key is None or self._verified_generation != generation:
@@ -366,7 +376,8 @@ class SettingsUISession:
         return candidate
 
     async def apply_profile(self, profile, context, *, choice=None, drain_choice=None, repair_fields=(),
-                            expected_profile=None, expected_session_revision=None, expected_catalog_revision=None):
+                            expected_profile=None, expected_session_revision=None, expected_catalog_revision=None,
+                            session_fields=None):
         """No destruction without a fresh, explicit, identity-bound choice.
 
         Defer persists a future-session wish and leaves input/drain untouched.
@@ -386,6 +397,20 @@ class SettingsUISession:
                     or report.catalog_revision != expected_catalog_revision):
                 raise SettingsError("settings_revision_conflict")
             candidate = self._candidate(profile, repair_fields)
+            if session_fields is not None:
+                if not isinstance(session_fields, (list, tuple)):
+                    raise SettingsError("invalid_profile")
+                fields = set()
+                for field in session_fields:
+                    if isinstance(field, str) and field in ("manual", "wake_word", "wake_word_ids"):
+                        fields.add(field)
+                    elif (isinstance(field, (list, tuple)) and len(field) == 2
+                          and field[0] == "desired" and isinstance(field[1], str)
+                          and field[1] in NA_KEYS):
+                        fields.add(tuple(field))
+                    else:
+                        raise SettingsError("invalid_profile")
+                session_fields = tuple(fields)
             # Saved/deferred intent may already differ from the current Hello.
             # Compare with the authoritative connection, not the saved profile.
             mirror = self.mirror.mirror.view
@@ -413,7 +438,10 @@ class SettingsUISession:
                 if self.context() != context:
                     raise SettingsError("apply_context_changed")
                 try:
-                    result = self.persist_profile(deepcopy(candidate))
+                    if self.persist_profile_fields is not None:
+                        result = self.persist_profile_fields(deepcopy(candidate), session_fields=session_fields)
+                    else:
+                        result = self.persist_profile(deepcopy(candidate))
                     if inspect.isawaitable(result):
                         await result
                 except SettingsError:
@@ -435,8 +463,15 @@ class SettingsUISession:
             self._guard(context.generation)
             if not reconnect:
                 if self.settings.session.is_ready:
+                    binding = self.settings.session.binding
                     await self.settings.apply_session()
                     self._guard(context.generation)
+                    if self.confirm_profile is not None:
+                        # Consume-once, same task, no interleaving: the record
+                        # belongs to this apply (RR-001). None means the apply
+                        # left nothing verifiable behind — nothing to confirm.
+                        await self.confirm_profile(binding, self.settings.take_last_apply())
+                        self._guard(context.generation)
                 return self.view()
             if choice == ApplyChoice.DEFER or current.session_id is None:
                 return self.view()
