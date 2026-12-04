@@ -836,3 +836,11 @@ manueller Hardware-/Server-Nachweis offen. Vollständiger Fixnachweis:
 
 Historische datierte Ordner bleiben Belege und überschreiben diesen aktuellen
 Stand nicht.
+
+
+## AP-PUBLIC-UI-DEPS-R01 ? 04.12.2026 (lokaler Probelauf)
+
+- PyPI-Pins: dynamic-settings-widget 2.0.0, dynamic-icon-engine 1.0.0; SHA256 verifiziert.
+- DSW-Import nach dynamic_settings_widget migriert; Floating Overlay 0.1.1 als internes Paket unter voice_stt_client.ui.floating_overlay.
+- Overlay-Quellcode laut Wheel-Metadaten proprietaer; nur lokaler Test. Kein Push oder Release ohne explizite Freigabe zur oeffentlichen Weitergabe. Kein Main-/V2-Merge.
+- Baseline 45 Tests, gezielte Integration 115 Tests/1 nativer Skip, GUI-Probe und pip check erfolgreich. Vollsuite und Paketierungsprobe separat in der externen AP-Arbeitsakte; kein ROOT_PASS.

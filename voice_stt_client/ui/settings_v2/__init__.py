@@ -1,4 +1,4 @@
-"""Productive settings component (AP-04C_02A) on Dynamic Settings Widget 1.2.0.
+"""Productive settings component (AP-04C_02A) on Dynamic Settings Widget 2.0.0.
 
 Public entry point for the composition root::
 

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QGuiApplication
-from floating_overlay_widget import MenuAction, MenuSubmenu
+from voice_stt_client.ui.floating_overlay import MenuAction, MenuSubmenu
 
 from tests.test_obs050_ui import QtTestCase
 from tests.test_ui_application import FakeBridge, FakeGuard, FakeHotkeyBackend, FakeLedFeedback

@@ -16,8 +16,8 @@ from __future__ import annotations
 from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 
-from dynamic_settings import ActionResult, AdapterDescription, KeyMeta, WriteStatus
-from dynamic_settings.widgets import ConnectionInputError, compose_url
+from dynamic_settings_widget import ActionResult, AdapterDescription, KeyMeta, WriteStatus
+from dynamic_settings_widget.widgets import ConnectionInputError, compose_url
 
 from voice_stt_client.core.protocol_v2 import WEBSOCKET_PATH
 from voice_stt_client.core.settings_integration.coordinator import OutcomeUnclear

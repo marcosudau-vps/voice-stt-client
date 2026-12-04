@@ -1,6 +1,6 @@
 """AP-04C_02A: native GUI smoke of the productive settings page.
 
-Starts the real settings page (DSW 1.2.0 panel, AP-04B sound editor, LEFX
+Starts the real settings page (DSW 2.0.0 panel, AP-04B sound editor, LEFX
 3.0.5 LED configurator) against the real client settings services
 (SettingsUISession / SettingsService / V2ControlService / V2SettingsBridge)
 on deterministic fakes at the domain boundaries only: socket + HTTP of the

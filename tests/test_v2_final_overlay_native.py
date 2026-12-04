@@ -13,7 +13,7 @@ import unittest
 
 from PySide6.QtCore import QPoint
 from PySide6.QtGui import QCursor, QGuiApplication
-from floating_overlay_widget import native
+from voice_stt_client.ui.floating_overlay import native
 
 from tests.test_obs050_ui import QtTestCase
 from tests.test_ui_application import FakeBridge, FakeGuard, FakeHotkeyBackend, FakeLedFeedback
@@ -35,7 +35,7 @@ class NativeOverlayTests(QtTestCase):
         target = subprocess.Popen(
             [sys.executable, '-c',
              'import json, os; print(json.dumps(dict(event="owner", pid=os.getpid())), flush=True); '
-             'from floating_overlay_widget.testlab.target_app import main; raise SystemExit(main(["--report"]))'],
+             'from voice_stt_client.ui.floating_overlay.testlab.target_app import main; raise SystemExit(main(["--report"]))'],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding='utf-8',
         )
         events = queue.Queue()

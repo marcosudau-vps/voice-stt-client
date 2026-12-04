@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Optional
 
-from dynamic_settings import ActionResult
+from dynamic_settings_widget import ActionResult
 
 from voice_stt_client.core.settings_integration.host_port import MicrophoneTestOutcome
 from voice_stt_client.core.settings_integration.outcomes import message

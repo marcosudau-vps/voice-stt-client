@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from dynamic_settings import UNSET, ActionResult, ChoicesChanged, KeyMeta, Option, WriteResult, WriteStatus
+from dynamic_settings_widget import UNSET, ActionResult, ChoicesChanged, KeyMeta, Option, WriteResult, WriteStatus
 
 from voice_stt_client.core.model_admin import LIFECYCLE_FIELDS, selection_of
 from voice_stt_client.core.settings_integration.outcomes import Outcome, classify, message
@@ -314,7 +314,7 @@ class ModelFacetMixin:
             return False
 
     def _handle_denied(self, code) -> None:
-        from dynamic_settings import PermissionChanged
+        from dynamic_settings_widget import PermissionChanged
         if code is not None and classify(code) is Outcome.DENIED and self._granted:
             self._granted = False
             self.emit(PermissionChanged(self.SCOPE, False, message(code)))

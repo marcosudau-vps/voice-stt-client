@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Optional
 
-from dynamic_settings import AdapterDescription, KeyMeta, WriteResult, WriteStatus
+from dynamic_settings_widget import AdapterDescription, KeyMeta, WriteResult, WriteStatus
 
 from lefx.config_widget import FeedbackDocument
 

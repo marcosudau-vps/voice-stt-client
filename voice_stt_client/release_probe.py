@@ -126,8 +126,8 @@ def composed_gui_probe(qt, config):
     from PySide6.QtCore import QSettings, QTimer, Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QLineEdit, QPushButton, QTabBar, QToolButton
-    from dynamic_settings import __version__ as settings_widget_version
-    from dynamic_settings.widgets import ServerConnectionEditor
+    from dynamic_settings_widget import __version__ as settings_widget_version
+    from dynamic_settings_widget.widgets import ServerConnectionEditor
     from types import SimpleNamespace
     from voice_stt_client.core.activation_mirror import (
         ActivationMirror, ActivationView, FinalResult, InputView, MirrorState, SegmentView,

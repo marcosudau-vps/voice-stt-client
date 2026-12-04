@@ -62,7 +62,7 @@ class ManualLoop:
 class InventoryTests(unittest.TestCase):
     def test_inventory_is_derived_from_the_real_authorities(self):
         refs = inventory.required_refs()
-        from floating_overlay_widget.config import FIELD_SPECS
+        from voice_stt_client.ui.floating_overlay.config import FIELD_SPECS
         overlay = {"v2_overlay.visible", "v2_overlay.show_realtime_text"} | {
             f"v2_overlay.appearance.{name}" for name in FIELD_SPECS
         }
@@ -386,7 +386,7 @@ class QtFreeBoundaryTests(unittest.TestCase):
         modules = ["coordinator", "feedback_candidate", "host_port", "inventory", "outcomes", "values"]
         probe = ("import sys\n"
                  + "".join(f"import {self.PACKAGE}.{name}\n" for name in modules)
-                 + "loaded = [m for m in sys.modules if m.split('.')[0] in ('PySide" + "6', 'dynamic_settings')]\n"
+                 + "loaded = [m for m in sys.modules if m.split('.')[0] in ('PySide" + "6', 'dynamic_settings', 'dynamic_settings_widget')]\n"
                  + "print(loaded)\nraise SystemExit(1 if loaded else 0)\n")
         child = subprocess.run([sys.executable, "-c", probe], cwd=Path(__file__).resolve().parents[1],
                                capture_output=True, text=True, timeout=60)

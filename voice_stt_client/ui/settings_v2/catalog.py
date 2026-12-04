@@ -21,7 +21,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
-from dynamic_settings import LoadResult, Severity, TypeRegistry, default_registry, load_catalog_layout
+from dynamic_settings_widget import LoadResult, Severity, TypeRegistry, default_registry, load_catalog_layout
 
 from voice_stt_client.core.config import AppConfig
 from voice_stt_client.core.settings_integration.inventory import check_bindings, local_definitions

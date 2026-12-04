@@ -1,4 +1,4 @@
-"""Provision the three hash-verified UI dependencies for development and CI."""
+"""Provision the two hash-verified UI dependencies for development and CI."""
 
 from __future__ import annotations
 
@@ -17,13 +17,10 @@ from install_dsw_wheel import SHA256 as DSW_SHA256, WHEEL as DSW_WHEEL, download
 
 
 WHEELS = (
-    (DSW_WHEEL, DSW_SHA256, 'dynamic-settings-widget', '1.2.0', 'VOICE_STT_DSW_WHEEL_URL'),
-    ('dynamic_icon_engine-0.2.0-py3-none-any.whl',
-     'a78dafa5c2a73cb771adbd273dc715176fc9b4e7d9bd6b95d3672ebdaf9c3216',
-     'dynamic-icon-engine', '0.2.0', 'VOICE_STT_ICON_ENGINE_WHEEL_URL'),
-    ('floating_overlay_widget-0.1.1-py3-none-any.whl',
-     'a19700dfa15571d7f35e42b6c7b913f5f766b1cbd242ab4a6e1858ff0e88bd90',
-     'floating-overlay-widget', '0.1.1', 'VOICE_STT_OVERLAY_WHEEL_URL'),
+    (DSW_WHEEL, DSW_SHA256, 'dynamic-settings-widget', '2.0.0', 'VOICE_STT_DSW_WHEEL_URL'),
+    ('dynamic_icon_engine-1.0.0-py3-none-any.whl',
+     'eba1cda2196a577b4ad6bcd4b9fd30a0f8cc72b99463e0eae2021e5049497c7c',
+     'dynamic-icon-engine', '1.0.0', 'VOICE_STT_ICON_ENGINE_WHEEL_URL'),
 )
 
 

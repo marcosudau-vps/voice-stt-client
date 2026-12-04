@@ -21,10 +21,10 @@ from typing import Any, Callable, Optional
 from PySide6.QtCore import QUrl, Signal
 from PySide6.QtWidgets import QMessageBox, QVBoxLayout, QWidget
 
-from dynamic_settings import (
+from dynamic_settings_widget import (
     ActionResult, ContextChanged, SecretValue, SettingsPanel, SettingsSession, StatusChanged, default_registry,
 )
-from dynamic_settings.ui.builders import InfoElement
+from dynamic_settings_widget.ui.builders import InfoElement
 
 from voice_stt_client.core.feedback_mapping import SoundCueId
 from voice_stt_client.core.feedback_sound_editing import (
@@ -233,7 +233,7 @@ class SettingsPage(QWidget):
             self.lease.ensure_open()
 
     def _stop_previews(self) -> None:
-        from dynamic_settings.standalone.sound_selection_widget import SoundSelectionWidget
+        from dynamic_settings_widget.standalone.sound_selection_widget import SoundSelectionWidget
         from lefx.config_widget.preview import PreviewPanel
 
         if self._sound_effect is not None:
@@ -438,7 +438,7 @@ class SettingsPage(QWidget):
     def preview_cue(self, cue: str, volume: float) -> str:
         """Preview the selected cue, including a file still in the draft."""
         try:
-            from dynamic_settings import UNSET
+            from dynamic_settings_widget import UNSET
             cue_id = SoundCueId(cue)
             element = self.session.element(f"feedback.cue.{cue_id.value}")
             stored = self.session.state(element).display

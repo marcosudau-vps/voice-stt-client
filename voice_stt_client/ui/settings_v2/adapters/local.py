@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping, Optional
 
-from dynamic_settings import UNSET, AdapterDescription, KeyMeta, Option, WriteResult, WriteStatus
+from dynamic_settings_widget import UNSET, AdapterDescription, KeyMeta, Option, WriteResult, WriteStatus
 
 from voice_stt_client.core.settings_integration.host_port import LocalApplyOutcome
 from voice_stt_client.core.settings_integration.inventory import local_definitions
@@ -91,7 +91,7 @@ class LocalAdapter(PageAdapter):
                 options.append(Option(value, f"Gerät {value} (nicht gefunden)", available=False,
                                       unavailable_reason="Derzeit nicht angeschlossen"))
             self._devices = tuple(options)
-        from dynamic_settings import ChoicesChanged
+        from dynamic_settings_widget import ChoicesChanged
         self.emit(ChoicesChanged("audio_devices"))
 
     # -- worker threads ------------------------------------------------------------

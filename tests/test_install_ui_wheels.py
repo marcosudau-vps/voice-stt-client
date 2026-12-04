@@ -70,8 +70,8 @@ class PublicWheelUrlTests(unittest.TestCase):
                              "digests": {"sha256": "x"}, "url": "https://files.example/y.whl"}]}
         with mock.patch.object(ui, "urlopen", return_value=self.Response(payload)):
             with self.assertRaises(LookupError):
-                ui.public_wheel_url("dynamic-settings-widget", "1.2.0",
-                                    "dynamic_settings_widget-1.2.0-py3-none-any.whl", "abc")
+                ui.public_wheel_url("dynamic-settings-widget", "2.0.0",
+                                    "dynamic_settings_widget-2.0.0-py3-none-any.whl", "abc")
 
 
 class DswWheelMainTests(unittest.TestCase):
@@ -104,6 +104,14 @@ class DswWheelMainTests(unittest.TestCase):
 
 
 class UiWheelsMainTests(unittest.TestCase):
+    def test_public_widget_pins(self):
+        self.assertEqual([(item[2], item[3]) for item in ui.WHEELS],
+                         [("dynamic-settings-widget", "2.0.0"), ("dynamic-icon-engine", "1.0.0")])
+        requirements = (Path(__file__).resolve().parents[1] / "requirements.txt").read_text()
+        self.assertNotIn("floating-overlay-widget==", requirements)
+        self.assertIn("dynamic-settings-widget==2.0.0", requirements)
+        self.assertIn("dynamic-icon-engine==1.0.0", requirements)
+
     def test_wheelhouse_installs_matching_set(self):
         house = Path(tempfile.mkdtemp())
         staged = []

@@ -26,7 +26,7 @@ class ModelsPage(PageCase):
     def setUp(self):
         if not IN_CHILD:
             return
-        from dynamic_settings import Status, WriteStatus
+        from dynamic_settings_widget import Status, WriteStatus
         from voice_stt_client.core.config import AppConfig, DEFAULT_CONFIG_PATH
         from voice_stt_client.ui.settings_v2 import create_settings_page
         self.Status, self.WriteStatus = Status, WriteStatus
@@ -63,7 +63,7 @@ class ModelsPage(PageCase):
         return [call for call in self.core.http.model_calls if call[0] != "GET"]
 
     def test_locked_facet_is_read_only_and_never_reads(self):
-        from dynamic_settings import UNSET
+        from dynamic_settings_widget import UNSET
         for element in (FINAL_ID, SHARED_ID, RT_ID, IDLE_ID):
             self.assertFalse(self.session.access(element).editable, element)
             self.assertEqual(self.state(element).status, self.Status.UNAVAILABLE, element)

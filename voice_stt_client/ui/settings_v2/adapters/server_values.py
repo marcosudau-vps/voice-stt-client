@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Optional
 
-from dynamic_settings import UNSET, KeyMeta
+from dynamic_settings_widget import UNSET, KeyMeta
 
 from voice_stt_client.core.settings_integration.values import (
     is_ms_setting, ms_to_seconds, seconds_constraints, seconds_to_ms, thaw,

@@ -19,7 +19,7 @@ import itertools
 import threading
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
-from dynamic_settings import (
+from dynamic_settings_widget import (
     UNSET, AdapterUnavailable, OutcomeUnknown, SettingsAdapter, ValueReport, ValuesChanged, WriteResult, WriteStatus,
 )
 

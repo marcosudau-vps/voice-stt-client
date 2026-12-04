@@ -5,7 +5,7 @@ import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
-from floating_overlay_widget import OverlayAppearance, OverlayConfig, create_overlay
+from voice_stt_client.ui.floating_overlay import OverlayAppearance, OverlayConfig, create_overlay
 
 from voice_stt_client.core.activation_mirror import MirrorState
 from voice_stt_client.core.protocol_v2 import InputPhase

@@ -31,7 +31,7 @@ class PageCase(ChildQtCase):
     def setUp(self):
         if not IN_CHILD:
             return
-        from dynamic_settings import Status, WriteStatus
+        from dynamic_settings_widget import Status, WriteStatus
         from voice_stt_client.ui.settings_v2 import create_settings_page
         self.Status, self.WriteStatus = Status, WriteStatus
         self.core = CoreLoop() if self.with_core else None
@@ -103,7 +103,7 @@ class StructureTests(PageCase):
     with_core = False
 
     def test_catalog_has_client_server_areas_every_binding_and_no_error_diagnostics(self):
-        from dynamic_settings import Severity
+        from dynamic_settings_widget import Severity
         root = self.session.tree.root
         self.assertEqual(tuple(child.id for child in root.children), tuple(AREAS))
         self.assertEqual([child.label for child in root.children], ["Client", "Server"])

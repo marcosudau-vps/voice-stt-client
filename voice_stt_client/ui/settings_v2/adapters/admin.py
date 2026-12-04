@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from dynamic_settings import (
+from dynamic_settings_widget import (
     UNSET, ActionResult, AdapterDescription, AuthResult, ChoicesChanged, KeyMeta, MetadataChanged, Option,
     PermissionChanged, WriteResult, WriteStatus,
 )

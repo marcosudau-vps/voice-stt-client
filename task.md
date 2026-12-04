@@ -870,3 +870,11 @@ Netzabbruch während eines Mikrofon-Diktats, Mikrofonverlust/Hot-Plug/Sleep-Wake
 Langzeitbetrieb sowie Multi-Monitor-/DPI-Verhalten. Diese Härtung bleibt
 ausdrücklich AP8. AP7 besitzt eine eigene Dual-WebSocket- und
 Eventstrom-Fehlerkampagne.
+
+
+## AP-PUBLIC-UI-DEPS-R01 ? 04.12.2026 (lokaler Probelauf)
+
+- PyPI-Pins: dynamic-settings-widget 2.0.0, dynamic-icon-engine 1.0.0; SHA256 verifiziert.
+- DSW-Import nach dynamic_settings_widget migriert; Floating Overlay 0.1.1 als internes Paket unter voice_stt_client.ui.floating_overlay.
+- Overlay-Quellcode laut Wheel-Metadaten proprietaer; nur lokaler Test. Kein Push oder Release ohne explizite Freigabe zur oeffentlichen Weitergabe. Kein Main-/V2-Merge.
+- Baseline 45 Tests, gezielte Integration 115 Tests/1 nativer Skip, GUI-Probe und pip check erfolgreich. Vollsuite und Paketierungsprobe separat in der externen AP-Arbeitsakte; kein ROOT_PASS.

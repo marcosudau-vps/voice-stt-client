@@ -91,7 +91,7 @@ class OfflineStructure(PageCase):
         self.assertEqual([Path(p) for p in opened], [user_sound_root()])
 
     def test_user_sound_appears_in_the_cue_selection(self):
-        from dynamic_settings.standalone.sound_selection_widget import SoundSelectionWidget
+        from dynamic_settings_widget.standalone.sound_selection_widget import SoundSelectionWidget
         from voice_stt_client.core.feedback_sound_editing import user_sound_root
         added = write_wav(user_sound_root() / "r03-gui" / "Eigener Ton.wav")
         try:
@@ -109,7 +109,7 @@ class OfflineStructure(PageCase):
             added.parent.rmdir()
 
     def test_unavailable_stored_sound_is_shown_not_dropped(self):
-        from dynamic_settings.standalone.sound_selection_widget import SoundSelectionWidget
+        from dynamic_settings_widget.standalone.sound_selection_widget import SoundSelectionWidget
         missing = "C:/r03-does-not-exist/missing.wav"
         self.host.config.feedback.start_sound = missing
         self.page.activate()

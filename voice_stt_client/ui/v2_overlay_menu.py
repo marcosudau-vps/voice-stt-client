@@ -1,7 +1,7 @@
 """Expose the actual tray QActions through the overlay's neutral menu API."""
 
 from PySide6.QtCore import QEvent, QObject, QTimer
-from floating_overlay_widget import MenuAction, MenuSeparator, MenuSubmenu
+from voice_stt_client.ui.floating_overlay import MenuAction, MenuSeparator, MenuSubmenu
 
 
 class OverlayTrayMenu(QObject):

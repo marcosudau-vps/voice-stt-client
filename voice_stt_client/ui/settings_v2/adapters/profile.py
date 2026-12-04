@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping, Optional
 
-from dynamic_settings import UNSET, AdapterDescription, ChoicesChanged, KeyMeta, MetadataChanged, Option, WriteResult, WriteStatus
+from dynamic_settings_widget import UNSET, AdapterDescription, ChoicesChanged, KeyMeta, MetadataChanged, Option, WriteResult, WriteStatus
 
 from voice_stt_client.core.settings_integration.outcomes import message
 from voice_stt_client.core.settings_integration.values import thaw

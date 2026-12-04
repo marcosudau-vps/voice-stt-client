@@ -24,7 +24,7 @@ class AppHostCase(ChildQtCase):
     def setUp(self):
         if not IN_CHILD:
             return
-        from dynamic_settings import Status, WriteStatus
+        from dynamic_settings_widget import Status, WriteStatus
         from voice_stt_client.core.credential_store import CredentialStore
         from voice_stt_client.core.v2_runtime import V2Runtime
         from voice_stt_client.ui.settings_v2 import SettingsPage
@@ -164,7 +164,7 @@ class AppHostTests(AppHostCase):
 
     def test_probe_then_explicit_switch_rebuilds_the_lease_on_the_new_origin(self):
         from tests.test_v2_server_switch import ORIGIN_A, ORIGIN_B, URL_B
-        from dynamic_settings.widgets import ServerConnectionEditor
+        from dynamic_settings_widget.widgets import ServerConnectionEditor
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
         from PySide6.QtWidgets import QComboBox, QLineEdit, QPushButton
@@ -207,7 +207,7 @@ class AppHostTests(AppHostCase):
         self.assertEqual(AppConfig.load(self.path()).server.url, URL_B)
 
     def test_connection_editor_marks_a_delayed_result_and_presents_real_diagnoses(self):
-        from dynamic_settings.widgets import ServerConnectionEditor
+        from dynamic_settings_widget.widgets import ServerConnectionEditor
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
         from PySide6.QtWidgets import QLineEdit, QPushButton
@@ -325,7 +325,7 @@ class ProductiveHooksTests(AppHostCase):
             network.assert_not_called()
 
     def test_queued_profile_is_rejected_when_the_connection_context_changes(self):
-        from dynamic_settings import WriteRequest
+        from dynamic_settings_widget import WriteRequest
         from tests.test_v2_server_switch import URL_B
 
         hold = []

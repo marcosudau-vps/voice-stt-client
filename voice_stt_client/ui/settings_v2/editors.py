@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
-from dynamic_settings import ElementWidget, ValueEditor
+from dynamic_settings_widget import ElementWidget, ValueEditor
 
 from voice_stt_client.core.feedback_mapping import SOUND_ACTIONS, SoundCueId
 from voice_stt_client.core.settings_integration.feedback_candidate import event_rows

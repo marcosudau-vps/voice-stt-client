@@ -102,8 +102,8 @@ a = Analysis(
         # place in a release build.
         "lefx.device.simulated_respeaker",
         "lefx.config_widget.testlab",
-        "dynamic_settings.testlab",
-        "floating_overlay_widget.testlab",
+        "dynamic_settings_widget.testlab",
+        "voice_stt_client.ui.floating_overlay.testlab",
     ],
     noarchive=False,
     optimize=0,
