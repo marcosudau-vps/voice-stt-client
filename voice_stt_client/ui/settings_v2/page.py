@@ -25,6 +25,7 @@ from dynamic_settings_widget import (
     ActionResult, ContextChanged, SecretValue, SettingsPanel, SettingsSession, StatusChanged, default_registry,
 )
 from dynamic_settings_widget.ui.builders import InfoElement
+from dynamic_settings_widget.widgets import SliderSpinBox
 
 from voice_stt_client.core.feedback_mapping import SoundCueId
 from voice_stt_client.core.feedback_sound_editing import (
@@ -40,7 +41,7 @@ from .adapters import (
 )
 from .catalog import SettingsCatalog, load_settings_catalog, register_types
 from .decisions import DialogDecisionProvider
-from .editors import EventSoundsEditor, HistoryElement, LefxRulesEditor, confirm_box
+from .editors import ClientHotkeyEditor, EventSoundsEditor, HistoryElement, LefxRulesEditor, confirm_box
 from .lease import SettingsLease
 from .qt_support import GuiDispatcher, make_coordinator
 
@@ -396,6 +397,12 @@ class SettingsPage(QWidget):
 
     # ------------------------------------------------------------------ editors
     def _make_widget(self, name: str, context):
+        if name == "client_hotkey":
+            return ClientHotkeyEditor()
+        if name == "server_slider_spin":
+            # Constraints arrive through the server adapter after connection.
+            # The public DSW bridge hides its slider until both bounds are known.
+            return SliderSpinBox(integer=context.element.datatype == "int")
         if name == "event_sounds":
             return EventSoundsEditor(preview=self.preview_cue)
         if name == "lefx_rules":

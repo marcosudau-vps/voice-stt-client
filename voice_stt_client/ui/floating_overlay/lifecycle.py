@@ -17,21 +17,24 @@ Rules – also documented in the README ("Lifecycle"):
   never shows a hidden overlay.
 * **Auto-close**: only after the host *confirms* completion
   (``session_finished``) the linger countdown starts (``auto_close``); on
-  expiry an ``AUTO`` panel collapses. Missing updates never close anything.
+  expiry the expanded panel collapses, including a manual expansion that
+  existed during the completed session. Missing updates never close anything.
   A new session cancels the countdown.
 * **Manual collapse** during a session suppresses auto-open until the next
   real session start.
-* **Manual expand** opens with reason ``MANUAL``: stays open until the user
-  closes it (no linger, no pin function needed).
+* **Manual expand** opens with reason ``MANUAL``: idle review stays open,
+  but completion of a subsequent active session starts auto-close if enabled.
+  Explicit reopening after completion cancels the pending close.
 * **Interaction** (explicit host/menu action only) opens the panel if needed
   (reason ``INTERACTION``), makes it read-only operable and starts the full
   timeout only while the pointer is *outside* the panel. Enter cancels the
   countdown, each leave restarts the full duration. Open menus and an ongoing
   mouse drag (selection) pause/postpone it. While interactive, the linger
   countdown is not enforced against the reader.
-* **Interaction end** (timeout or manual): back to passive. The panel stays
-  open if it was opened manually before, or if a session is active and
-  auto-open applies; otherwise it collapses.
+* **Interaction end** (timeout or manual): back to passive. A close pending
+  from confirmed completion resumes with the full linger time. Otherwise the
+  panel stays open if it was opened manually before, or a session is active
+  and auto-open applies; otherwise it collapses.
 * **hide / collapse / dispose** end interaction and cancel all timers. Hide
   keeps a *manual* expansion wish (shown again on ``show``) and drops a
   transient automatic one.
@@ -163,6 +166,7 @@ class Lifecycle:
         self._pre_interaction_reason: OpenReason | None = None
         self._interactive = False
         self._session_active = False
+        self._close_pending = False
         self._suppress_auto = False
         self._hovered = False
         self._pressed = False
@@ -234,7 +238,7 @@ class Lifecycle:
             return False
         self._end_interaction(ExitReason.HIDE)
         self._sched.cancel(TIMER_LINGER)
-        if self._expanded and self._reason is not OpenReason.MANUAL:
+        if self._expanded and (self._close_pending or self._reason is not OpenReason.MANUAL):
             self._set_expanded(False, None, animate=False)
         self._visible = False
         self._publish()
@@ -246,6 +250,7 @@ class Lifecycle:
         if self._disposed:
             return False
         self._suppress_auto = False
+        self._close_pending = False
         self._sched.cancel(TIMER_LINGER)
         if self._interactive:
             # Stays open after the interaction ends (and across hide/show).
@@ -284,6 +289,7 @@ class Lifecycle:
         if self._disposed:
             return
         self._session_active = True
+        self._close_pending = False
         self._suppress_auto = False
         self._sched.cancel(TIMER_LINGER)
 
@@ -302,14 +308,14 @@ class Lifecycle:
             return
         self._session_active = False
         self._suppress_auto = False
-        if (self._expanded and self._reason is OpenReason.AUTO and self._auto_close
-                and not self._interactive):
+        self._close_pending = bool(self._visible and self._expanded and self._auto_close)
+        if self._close_pending and not self._interactive:
             self._sched.start(TIMER_LINGER, self._linger_ms, self._on_linger)
 
     def _on_linger(self) -> None:
         if self._disposed or self._interactive or self._session_active:
             return
-        if self._expanded and self._reason is OpenReason.AUTO:
+        if self._expanded and self._close_pending:
             self._set_expanded(False, None, animate=True)
             self._publish()
 
@@ -393,7 +399,10 @@ class Lifecycle:
         pre = self._pre_interaction_reason
         self._pre_interaction_reason = None
         if reason in (ExitReason.TIMEOUT, ExitReason.MANUAL) and self._expanded and not self._disposed:
-            if pre is OpenReason.MANUAL:
+            if self._close_pending:
+                self._reason = pre or OpenReason.AUTO
+                self._sched.start(TIMER_LINGER, self._linger_ms, self._on_linger)
+            elif pre is OpenReason.MANUAL:
                 self._reason = OpenReason.MANUAL
             elif self._session_active and self._auto_open and not self._suppress_auto:
                 self._reason = OpenReason.AUTO
@@ -414,6 +423,7 @@ class Lifecycle:
     def _set_expanded(self, expanded: bool, reason: OpenReason | None, *, animate: bool) -> None:
         """State change only (no notification); callers publish."""
         if not expanded:
+            self._close_pending = False
             self._sched.cancel(TIMER_LINGER)
         if expanded != self._expanded:
             self._expand_animate = animate

@@ -49,7 +49,8 @@ ACTION_LABELS = {ActiveAction.REFRESH: "Aufnahme auffrischen", ActiveAction.FINI
 CONTROL_LABELS = {**HOTKEY_LABELS, "primary_action": "Aktion des primären Hotkeys im Diktat",
                   "secondary_action": "Aktion des sekundären Hotkeys im Diktat",
                   "enabled": "Diktat-Hotkeys aktiv"}
-CUSTOM_WIDGETS = {"event_sounds": {"string"}, "lefx_rules": {"string"}}
+CUSTOM_WIDGETS = {"event_sounds": {"string"}, "lefx_rules": {"string"}, "client_hotkey": {"hotkey"},
+                  "server_slider_spin": {"int", "float"}}
 CUSTOM_ELEMENTS = ("history_table", "connection_status")
 
 

@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
 )
 
 from dynamic_settings_widget import ElementWidget, ValueEditor
+from dynamic_settings_widget.widgets import HotkeyEditor
+from voice_stt_client.ui.hotkeys import hotkey_suggestion_pool, probe_hotkey_availability
 
 from voice_stt_client.core.feedback_mapping import SOUND_ACTIONS, SoundCueId
 from voice_stt_client.core.settings_integration.feedback_candidate import event_rows
@@ -30,6 +32,28 @@ CUE_LABELS = {
     SoundCueId.ERROR: "Fehler", SoundCueId.TIMEOUT_TICK: "Timeout-Ticken",
 }
 ACTION_LABELS = {"play": "Abspielen", "stop": "Stoppen"}
+
+
+class ClientHotkeyEditor(HotkeyEditor):
+    """Client-specific native checks for automatic suggestions."""
+
+    def __init__(self, parent=None, *, availability=None):
+        self._checking_suggestion = False
+        self._availability = availability or probe_hotkey_availability
+        super().__init__(parent, suggestions=hotkey_suggestion_pool())
+        self.add_conflict_checker(self._native_conflict)
+
+    def _native_conflict(self, candidate):
+        if self._checking_suggestion and not self._availability(candidate):
+            return "Windows oder andere Anwendung"
+        return None
+
+    def suggest(self):
+        self._checking_suggestion = True
+        try:
+            return super().suggest()
+        finally:
+            self._checking_suggestion = False
 
 
 class EventSoundsEditor(ValueEditor):

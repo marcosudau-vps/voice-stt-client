@@ -253,6 +253,29 @@ class OverlayCompositionTests(QtTestCase):
         self.assertFalse(widget.is_expanded())
         self.assertEqual(widget.transcript_text(), 'erstes Final zweites Final')
 
+    def test_manually_expanded_overlay_closes_after_confirmed_dictation(self):
+        desktop, bridge, _ = self.make_desktop(linger_s=0.1)
+        widget = desktop.overlay.widget
+        desktop.overlay.toggle_expanded()
+        self.pump(.05)
+        self.assertEqual(widget.open_reason(), 'manual')
+        self.assertTrue(desktop.config.v2_overlay.expanded)
+        a = ActivationView('A', 1)
+        segment = SegmentView('A', 'a', 1, preview='Test')
+        self.publish(bridge, composed_frame(live=[a], foreground='A',
+                     phase=InputPhase.SEGMENT_ACTIVE, segments=[segment]))
+        self.pump(.16)
+        self.assertTrue(widget.is_expanded(), 'still recording')
+        done = replace(a, input_closed=True, status='completed',
+                       accepted_count=1, terminal_count=1)
+        final = FinalResult('dummy-session', 'A', 'a', 1, 'Test abgeschlossen', new_id(), 2)
+        self.publish(bridge, composed_frame(live=[done], publication=2,
+                     segments=[replace(segment, status='completed')], finals=[final]))
+        self.assertTrue(widget.is_expanded())
+        self.pump(.25)
+        self.assertFalse(widget.is_expanded())
+        self.assertFalse(AppConfig.load(desktop.config._config_source_path).v2_overlay.expanded)
+
     def test_eviction_generation_and_server_switch_guard(self):
         desktop, bridge, _ = self.make_desktop(max_segments=2)
         widget = desktop.overlay.widget

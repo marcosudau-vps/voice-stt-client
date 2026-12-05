@@ -24,7 +24,10 @@
       "multi_choice": "expandable",
       "server_connection": "expandable",
       "event_sounds": "always_visible",
-      "lefx_rules": "always_visible"
+      "lefx_rules": "always_visible",
+      "slider_spin": "always_visible",
+      "client_hotkey": "always_visible",
+      "server_slider_spin": "always_visible"
     }
   },
   "root": {
@@ -159,7 +162,8 @@
                   {
                     "ref": "control.primary_key",
                     "id": "control.primary_key",
-                    "name": "control_primary_key"
+                    "name": "control_primary_key",
+                    "widget": "client_hotkey"
                   },
                   {
                     "ref": "control.primary_action",
@@ -169,7 +173,8 @@
                   {
                     "ref": "control.secondary_key",
                     "id": "control.secondary_key",
-                    "name": "control_secondary_key"
+                    "name": "control_secondary_key",
+                    "widget": "client_hotkey"
                   },
                   {
                     "ref": "control.secondary_action",
@@ -179,22 +184,26 @@
                   {
                     "ref": "control.wake_pause_key",
                     "id": "control.wake_pause_key",
-                    "name": "control_wake_pause_key"
+                    "name": "control_wake_pause_key",
+                    "widget": "client_hotkey"
                   },
                   {
                     "ref": "control.reinsert_last_key",
                     "id": "control.reinsert_last_key",
-                    "name": "control_reinsert_last_key"
+                    "name": "control_reinsert_last_key",
+                    "widget": "client_hotkey"
                   },
                   {
                     "ref": "control.overlay_toggle_key",
                     "id": "control.overlay_toggle_key",
-                    "name": "control_overlay_toggle_key"
+                    "name": "control_overlay_toggle_key",
+                    "widget": "client_hotkey"
                   },
                   {
                     "ref": "control.overlay_expand_key",
                     "id": "control.overlay_expand_key",
-                    "name": "control_overlay_expand_key"
+                    "name": "control_overlay_expand_key",
+                    "widget": "client_hotkey"
                   },
                   {
                     "ref": "control.enabled",
@@ -279,7 +288,8 @@
                   {
                     "ref": "local.v2_overlay.appearance.circle_diameter",
                     "id": "local.v2_overlay.appearance.circle_diameter",
-                    "name": "local_v2_overlay_appearance_circle_diameter"
+                    "name": "local_v2_overlay_appearance_circle_diameter",
+                    "widget": "slider_spin"
                   },
                   {
                     "ref": "local.v2_overlay.appearance.expand_direction",
@@ -295,12 +305,14 @@
                   {
                     "ref": "local.v2_overlay.appearance.panel_gap",
                     "id": "local.v2_overlay.appearance.panel_gap",
-                    "name": "local_v2_overlay_appearance_panel_gap"
+                    "name": "local_v2_overlay_appearance_panel_gap",
+                    "widget": "slider_spin"
                   },
                   {
                     "ref": "local.v2_overlay.appearance.screen_margin",
                     "id": "local.v2_overlay.appearance.screen_margin",
-                    "name": "local_v2_overlay_appearance_screen_margin"
+                    "name": "local_v2_overlay_appearance_screen_margin",
+                    "widget": "slider_spin"
                   }
                 ],
                 "description": "Lokal gespeichert – auch ohne Serververbindung änderbar."
@@ -319,12 +331,14 @@
                   {
                     "ref": "local.v2_overlay.appearance.panel_width",
                     "id": "local.v2_overlay.appearance.panel_width",
-                    "name": "local_v2_overlay_appearance_panel_width"
+                    "name": "local_v2_overlay_appearance_panel_width",
+                    "widget": "slider_spin"
                   },
                   {
                     "ref": "local.v2_overlay.appearance.visible_lines",
                     "id": "local.v2_overlay.appearance.visible_lines",
-                    "name": "local_v2_overlay_appearance_visible_lines"
+                    "name": "local_v2_overlay_appearance_visible_lines",
+                    "widget": "slider_spin"
                   },
                   {
                     "ref": "local.v2_overlay.appearance.text_flow",
@@ -334,12 +348,14 @@
                   {
                     "ref": "local.v2_overlay.appearance.line_spacing",
                     "id": "local.v2_overlay.appearance.line_spacing",
-                    "name": "local_v2_overlay_appearance_line_spacing"
+                    "name": "local_v2_overlay_appearance_line_spacing",
+                    "widget": "slider_spin"
                   },
                   {
                     "ref": "local.v2_overlay.appearance.padding",
                     "id": "local.v2_overlay.appearance.padding",
-                    "name": "local_v2_overlay_appearance_padding"
+                    "name": "local_v2_overlay_appearance_padding",
+                    "widget": "slider_spin"
                   }
                 ],
                 "description": "Lokal gespeichert – auch ohne Serververbindung änderbar."
@@ -357,17 +373,20 @@
                   {
                     "ref": "local.v2_overlay.appearance.font_size_pt",
                     "id": "local.v2_overlay.appearance.font_size_pt",
-                    "name": "local_v2_overlay_appearance_font_size_pt"
+                    "name": "local_v2_overlay_appearance_font_size_pt",
+                    "widget": "slider_spin"
                   },
                   {
                     "ref": "local.v2_overlay.appearance.current_weight",
                     "id": "local.v2_overlay.appearance.current_weight",
-                    "name": "local_v2_overlay_appearance_current_weight"
+                    "name": "local_v2_overlay_appearance_current_weight",
+                    "widget": "slider_spin"
                   },
                   {
                     "ref": "local.v2_overlay.appearance.older_weight",
                     "id": "local.v2_overlay.appearance.older_weight",
-                    "name": "local_v2_overlay_appearance_older_weight"
+                    "name": "local_v2_overlay_appearance_older_weight",
+                    "widget": "slider_spin"
                   },
                   {
                     "ref": "local.v2_overlay.appearance.text_color",
@@ -385,7 +404,8 @@
                   {
                     "ref": "local.v2_overlay.appearance.older_text_opacity",
                     "id": "local.v2_overlay.appearance.older_text_opacity",
-                    "name": "local_v2_overlay_appearance_older_text_opacity"
+                    "name": "local_v2_overlay_appearance_older_text_opacity",
+                    "widget": "slider_spin"
                   },
                   {
                     "ref": "local.v2_overlay.appearance.panel_color",
@@ -395,7 +415,8 @@
                   {
                     "ref": "local.v2_overlay.appearance.panel_opacity",
                     "id": "local.v2_overlay.appearance.panel_opacity",
-                    "name": "local_v2_overlay_appearance_panel_opacity"
+                    "name": "local_v2_overlay_appearance_panel_opacity",
+                    "widget": "slider_spin"
                   },
                   {
                     "ref": "local.v2_overlay.appearance.animations",
@@ -430,22 +451,26 @@
                   {
                     "ref": "local.v2_overlay.appearance.linger_s",
                     "id": "local.v2_overlay.appearance.linger_s",
-                    "name": "local_v2_overlay_appearance_linger_s"
+                    "name": "local_v2_overlay_appearance_linger_s",
+                    "widget": "slider_spin"
                   },
                   {
                     "ref": "local.v2_overlay.appearance.interaction_timeout_s",
                     "id": "local.v2_overlay.appearance.interaction_timeout_s",
-                    "name": "local_v2_overlay_appearance_interaction_timeout_s"
+                    "name": "local_v2_overlay_appearance_interaction_timeout_s",
+                    "widget": "slider_spin"
                   },
                   {
                     "ref": "local.v2_overlay.appearance.max_segments",
                     "id": "local.v2_overlay.appearance.max_segments",
-                    "name": "local_v2_overlay_appearance_max_segments"
+                    "name": "local_v2_overlay_appearance_max_segments",
+                    "widget": "slider_spin"
                   },
                   {
                     "ref": "local.v2_overlay.appearance.max_chars",
                     "id": "local.v2_overlay.appearance.max_chars",
-                    "name": "local_v2_overlay_appearance_max_chars"
+                    "name": "local_v2_overlay_appearance_max_chars",
+                    "widget": "slider_spin"
                   }
                 ],
                 "description": "Lokal gespeichert – auch ohne Serververbindung änderbar."
@@ -703,12 +728,14 @@
                   {
                     "ref": "local.logging.observability.retention_days",
                     "id": "local.logging.observability.retention_days",
-                    "name": "local_logging_observability_retention_days"
+                    "name": "local_logging_observability_retention_days",
+                    "widget": "slider_spin"
                   },
                   {
                     "ref": "local.logging.observability.max_entries",
                     "id": "local.logging.observability.max_entries",
-                    "name": "local_logging_observability_max_entries"
+                    "name": "local_logging_observability_max_entries",
+                    "widget": "slider_spin"
                   },
                   {
                     "ref": "action.clear_diagnostics",
@@ -851,32 +878,38 @@
                       {
                         "ref": "session.activation.initialSpeechTimeoutMs",
                         "id": "session.activation.initialSpeechTimeoutMs",
-                        "name": "session_activation_initialSpeechTimeoutMs"
+                        "name": "session_activation_initialSpeechTimeoutMs",
+                        "widget": "server_slider_spin"
                       },
                       {
                         "ref": "session.activation.followupTimeoutMs",
                         "id": "session.activation.followupTimeoutMs",
-                        "name": "session_activation_followupTimeoutMs"
+                        "name": "session_activation_followupTimeoutMs",
+                        "widget": "server_slider_spin"
                       },
                       {
                         "ref": "session.activation.segmentWatchdogInitialMs",
                         "id": "session.activation.segmentWatchdogInitialMs",
-                        "name": "session_activation_segmentWatchdogInitialMs"
+                        "name": "session_activation_segmentWatchdogInitialMs",
+                        "widget": "server_slider_spin"
                       },
                       {
                         "ref": "session.activation.segmentWatchdogRefreshMs",
                         "id": "session.activation.segmentWatchdogRefreshMs",
-                        "name": "session_activation_segmentWatchdogRefreshMs"
+                        "name": "session_activation_segmentWatchdogRefreshMs",
+                        "widget": "server_slider_spin"
                       },
                       {
                         "ref": "session.activation.segmentWatchdogWarningMs",
                         "id": "session.activation.segmentWatchdogWarningMs",
-                        "name": "session_activation_segmentWatchdogWarningMs"
+                        "name": "session_activation_segmentWatchdogWarningMs",
+                        "widget": "server_slider_spin"
                       },
                       {
                         "ref": "session.activation.closingRecoveryTimeoutMs",
                         "id": "session.activation.closingRecoveryTimeoutMs",
-                        "name": "session_activation_closingRecoveryTimeoutMs"
+                        "name": "session_activation_closingRecoveryTimeoutMs",
+                        "widget": "server_slider_spin"
                       },
                       {
                         "ref": "info.session_status",
@@ -901,27 +934,32 @@
                       {
                         "ref": "session.wakeWord.sensitivity",
                         "id": "session.wakeWord.sensitivity",
-                        "name": "session_wakeWord_sensitivity"
+                        "name": "session_wakeWord_sensitivity",
+                        "widget": "server_slider_spin"
                       },
                       {
                         "ref": "session.wakeWord.minConsecutivePredictionFrames",
                         "id": "session.wakeWord.minConsecutivePredictionFrames",
-                        "name": "session_wakeWord_minConsecutivePredictionFrames"
+                        "name": "session_wakeWord_minConsecutivePredictionFrames",
+                        "widget": "server_slider_spin"
                       },
                       {
                         "ref": "session.wakeWord.cooldownMs",
                         "id": "session.wakeWord.cooldownMs",
-                        "name": "session_wakeWord_cooldownMs"
+                        "name": "session_wakeWord_cooldownMs",
+                        "widget": "server_slider_spin"
                       },
                       {
                         "ref": "session.wakeWord.preRollMs",
                         "id": "session.wakeWord.preRollMs",
-                        "name": "session_wakeWord_preRollMs"
+                        "name": "session_wakeWord_preRollMs",
+                        "widget": "server_slider_spin"
                       },
                       {
                         "ref": "session.wakeWord.detectorGain",
                         "id": "session.wakeWord.detectorGain",
-                        "name": "session_wakeWord_detectorGain"
+                        "name": "session_wakeWord_detectorGain",
+                        "widget": "server_slider_spin"
                       },
                       {
                         "ref": "session.wakeWord.noiseSuppressionEnabled",
@@ -932,7 +970,8 @@
                       {
                         "ref": "session.wakeWord.vadThreshold",
                         "id": "session.wakeWord.vadThreshold",
-                        "name": "session_wakeWord_vadThreshold"
+                        "name": "session_wakeWord_vadThreshold",
+                        "widget": "server_slider_spin"
                       },
                       {
                         "ref": "session.wakeWord.selection",
@@ -1023,32 +1062,38 @@
                               {
                                 "ref": "admin.activation.initialSpeechTimeoutMs",
                                 "id": "admin.activation.initialSpeechTimeoutMs",
-                                "name": "admin_activation_initialSpeechTimeoutMs"
+                                "name": "admin_activation_initialSpeechTimeoutMs",
+                                "widget": "server_slider_spin"
                               },
                               {
                                 "ref": "admin.activation.followupTimeoutMs",
                                 "id": "admin.activation.followupTimeoutMs",
-                                "name": "admin_activation_followupTimeoutMs"
+                                "name": "admin_activation_followupTimeoutMs",
+                                "widget": "server_slider_spin"
                               },
                               {
                                 "ref": "admin.activation.segmentWatchdogInitialMs",
                                 "id": "admin.activation.segmentWatchdogInitialMs",
-                                "name": "admin_activation_segmentWatchdogInitialMs"
+                                "name": "admin_activation_segmentWatchdogInitialMs",
+                                "widget": "server_slider_spin"
                               },
                               {
                                 "ref": "admin.activation.segmentWatchdogRefreshMs",
                                 "id": "admin.activation.segmentWatchdogRefreshMs",
-                                "name": "admin_activation_segmentWatchdogRefreshMs"
+                                "name": "admin_activation_segmentWatchdogRefreshMs",
+                                "widget": "server_slider_spin"
                               },
                               {
                                 "ref": "admin.activation.segmentWatchdogWarningMs",
                                 "id": "admin.activation.segmentWatchdogWarningMs",
-                                "name": "admin_activation_segmentWatchdogWarningMs"
+                                "name": "admin_activation_segmentWatchdogWarningMs",
+                                "widget": "server_slider_spin"
                               },
                               {
                                 "ref": "admin.activation.closingRecoveryTimeoutMs",
                                 "id": "admin.activation.closingRecoveryTimeoutMs",
-                                "name": "admin_activation_closingRecoveryTimeoutMs"
+                                "name": "admin_activation_closingRecoveryTimeoutMs",
+                                "widget": "server_slider_spin"
                               }
                             ]
                           }
@@ -1067,27 +1112,32 @@
                               {
                                 "ref": "admin.wakeWord.sensitivity",
                                 "id": "admin.wakeWord.sensitivity",
-                                "name": "admin_wakeWord_sensitivity"
+                                "name": "admin_wakeWord_sensitivity",
+                                "widget": "server_slider_spin"
                               },
                               {
                                 "ref": "admin.wakeWord.minConsecutivePredictionFrames",
                                 "id": "admin.wakeWord.minConsecutivePredictionFrames",
-                                "name": "admin_wakeWord_minConsecutivePredictionFrames"
+                                "name": "admin_wakeWord_minConsecutivePredictionFrames",
+                                "widget": "server_slider_spin"
                               },
                               {
                                 "ref": "admin.wakeWord.cooldownMs",
                                 "id": "admin.wakeWord.cooldownMs",
-                                "name": "admin_wakeWord_cooldownMs"
+                                "name": "admin_wakeWord_cooldownMs",
+                                "widget": "server_slider_spin"
                               },
                               {
                                 "ref": "admin.wakeWord.preRollMs",
                                 "id": "admin.wakeWord.preRollMs",
-                                "name": "admin_wakeWord_preRollMs"
+                                "name": "admin_wakeWord_preRollMs",
+                                "widget": "server_slider_spin"
                               },
                               {
                                 "ref": "admin.wakeWord.detectorGain",
                                 "id": "admin.wakeWord.detectorGain",
-                                "name": "admin_wakeWord_detectorGain"
+                                "name": "admin_wakeWord_detectorGain",
+                                "widget": "server_slider_spin"
                               },
                               {
                                 "ref": "admin.wakeWord.noiseSuppressionEnabled",
@@ -1098,7 +1148,8 @@
                               {
                                 "ref": "admin.wakeWord.vadThreshold",
                                 "id": "admin.wakeWord.vadThreshold",
-                                "name": "admin_wakeWord_vadThreshold"
+                                "name": "admin_wakeWord_vadThreshold",
+                                "widget": "server_slider_spin"
                               },
                               {
                                 "ref": "admin.wakeWord.inferenceBackend",
@@ -1169,7 +1220,8 @@
                               {
                                 "ref": "admin.models.lifecycle.idleTimeoutSeconds",
                                 "id": "admin.models.lifecycle.idleTimeoutSeconds",
-                                "name": "admin_models_lifecycle_idleTimeoutSeconds"
+                                "name": "admin_models_lifecycle_idleTimeoutSeconds",
+                                "widget": "server_slider_spin"
                               },
                               {
                                 "ref": "admin.models.lifecycle.memoryPolicyEnabled",

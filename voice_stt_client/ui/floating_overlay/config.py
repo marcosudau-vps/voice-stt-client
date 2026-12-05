@@ -131,7 +131,7 @@ _SPECS: tuple[FieldSpec, ...] = (
     FieldSpec("auto_open", _G_BEHAVIOR, "bool", True,
               description="Textbereich bei erstem Echtzeittext einer Sitzung automatisch öffnen."),
     FieldSpec("auto_close", _G_BEHAVIOR, "bool", True,
-              description="Automatisch geöffneten Textbereich nach der Nachlaufzeit schließen."),
+              description="Geöffneten Textbereich nach bestätigtem Diktatabschluss und Nachlaufzeit schließen."),
     FieldSpec("linger_s", _G_BEHAVIOR, "float", 5.0, 0.0, 60.0, "s",
               description="Nachlaufzeit nach Host-bestätigtem Sitzungsabschluss."),
     FieldSpec("interaction_timeout_s", _G_BEHAVIOR, "float", 5.0, 1.0, 30.0, "s",

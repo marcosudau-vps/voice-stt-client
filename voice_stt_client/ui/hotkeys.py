@@ -80,16 +80,26 @@ HOTKEY_FIELDS = {
 _V2_IDS = iter(range(0x6000, 0xBFFF))
 
 
+def hotkey_suggestion_pool() -> list[str]:
+    """Use one conservative candidate pool for all automatic suggestions."""
+    return [
+        f"{modifiers}+F{key}"
+        for modifiers in ("Ctrl+Alt+Shift", "Ctrl+Shift", "Ctrl+Alt")
+        for key in range(5, 12)
+    ]
+
+
 def fallback_hotkeys(excluded: set[str] | None = None) -> list[str]:
     """Unusual Windows combinations, shuffled to avoid a universal collision."""
-    blocked = set(excluded or ())
-    pool = [
-        f"{modifiers}+{key}"
-        for modifiers in ("Ctrl+Alt+Shift", "Ctrl+Shift+Win", "Alt+Shift+Win")
-        for key in ("F12", "F11", "F10", "F9", "F8", "F7", "F6", "F5")
-    ]
+    blocked = set()
+    for candidate in excluded or ():
+        try:
+            blocked.add(normalize_hotkey_spec(candidate))
+        except (ValueError, TypeError):
+            continue
+    pool = hotkey_suggestion_pool()
     random.SystemRandom().shuffle(pool)
-    return [candidate for candidate in pool if candidate not in blocked]
+    return [candidate for candidate in pool if normalize_hotkey_spec(candidate) not in blocked]
 
 
 def hotkey_failure_message(error: Exception | None) -> str:
@@ -105,6 +115,24 @@ def hotkey_failure_message(error: Exception | None) -> str:
     return "Die Tastenkombination konnte nicht aktiviert werden."
 
 
+def probe_hotkey_availability(
+    candidate: str, *, backend: HotkeyBackend | None = None,
+) -> bool:
+    """Check a candidate via Win32; never keep a probe registration.
+
+    Availability is a point-in-time check, not a reservation. The final
+    transactional Apply still has to register the actual hotkey.
+    """
+    try:
+        spec = parse_hotkey(candidate)
+        hotkey_backend = backend or CtypesHotkeyBackend()
+        hotkey_backend.register(0, 0x51FE, spec.modifiers, spec.virtual_key)
+    except (OSError, ValueError, KeyError):
+        return False
+    hotkey_backend.unregister(0, 0x51FE)
+    return True
+
+
 def find_available_hotkey(
     excluded: set[str] | None = None,
     *,
@@ -116,15 +144,9 @@ def find_available_hotkey(
     setting, because another application may take the combination meanwhile.
     """
     hotkey_backend = backend or CtypesHotkeyBackend()
-    probe_id = 0x51FE
     for candidate in fallback_hotkeys(excluded):
-        spec = parse_hotkey(candidate)
-        try:
-            hotkey_backend.register(0, probe_id, spec.modifiers, spec.virtual_key)
-        except OSError:
-            continue
-        hotkey_backend.unregister(0, probe_id)
-        return candidate
+        if probe_hotkey_availability(candidate, backend=hotkey_backend):
+            return candidate
     return None
 
 
