@@ -2312,3 +2312,8 @@ Paar Client0f0687c/Serverada13b0, Produkt unverändert ab43759d3. Windows1354, S
 ## 2026-10-22 – AP-IV2-020 / R03-KORREKTUR
 
 R02-F02-Retention und separat CI-Issue16 gezielt korrigiert, historisches F01 zurückgenommen belassen. 600Activations ohne Reconnect mit Register-/Duplikatgrenzen; gezielte152+7Tests und finale1407Windows/0Skips/79Module PASS. Ersten Vollsuite-Anschlussfehler (Duplicate-Rückmeldung) kausal korrigiert und erhalten. [R03-Report](../10_AKTUELL/CLIENT_V2/30_AUSFUEHRUNG/AP-IV2-020/RUNS/R03-KORREKTUR/01_REPORT.md), unveränderte Realbelege wiederverwendet. REVIEW_READY zur frischen unabhängigen Nachabnahme nach grüner PR15-CI; kein Eigenreview/Merge/Release.
+
+
+## 2026-12-08 ? Separate Client-Settings-Architektur
+
+Lokaler Arbeitsbranch auf 22b2813; Plan und Fortschritt angelegt. Produktarbeit und Integration offen. Siehe [Arbeitsplan](../10_AKTUELL/CLIENT_V2/PLANUNG/SETTINGS_ARCHITEKTUR/ARBEITSPLAN.md).

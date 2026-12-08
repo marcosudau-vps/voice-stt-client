@@ -1,0 +1,9 @@
+{
+  "branch": "feat/v2-settings-client-architecture",
+  "base": "22b28134b5f2fcd792d1b5df89df1147e21cec89",
+  "status": "PLANNED_NO_PRODUCT_CHANGES",
+  "phase": "C-A_PENDING",
+  "server_contract": "NOT_APPROVED",
+  "next": "Clientinventar nach separater Aktivierung",
+  "product_changed": false
+}

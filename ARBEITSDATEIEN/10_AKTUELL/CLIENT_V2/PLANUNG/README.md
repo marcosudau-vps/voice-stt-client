@@ -220,3 +220,8 @@ Rollenmetadaten Version 6 ergänzen in R03 die Übergabe-/Aktenprüfung und den 
 ## Windows-Testverantwortung ab R05
 
 Windows-Vollsuite verbindlich in Umsetzung/Korrektur mit Kandidatenbezug und vollständigen Logs nachweisen. ChatGPT-Reviewer prüfen Code und gültige Belege; keine obligatorische Wiederholung. [Verbindliche Nachweisregel](REFERENZ/QUALIFIKATION/WINDOWS_UND_HARDWARENACHWEISE.md). Historische Empfehlungen oder abgeschlossene Reports steuern diese neue Aufgabenverteilung nicht.
+
+
+## Separate Settings-Arbeitsstrecke (2026-12-08)
+
+Nur auf feat/v2-settings-client-architecture: [Arbeitsplan](SETTINGS_ARCHITEKTUR/ARBEITSPLAN.md), [Fortschritt](SETTINGS_ARCHITEKTUR/FORTSCHRITT.md), [Status](SETTINGS_ARCHITEKTUR/STATUS.json). Keine Aenderung der bestehenden AP- oder Releasefreigaben.
