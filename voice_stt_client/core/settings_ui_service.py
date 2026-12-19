@@ -87,7 +87,7 @@ class SettingsUISession:
     """
     def __init__(self, settings, controls, mirror_connection, *, credential_store=None,
                  persist_profile=None, wait_timeout=30, confirm_profile=None,
-                 persist_profile_fields=None):
+                 persist_profile_fields=None, on_model_state_changed=None):
         if settings.session is not controls.session or controls.mirror_connection is not mirror_connection:
             raise ValueError("settings UI services must share one transport and mirror")
         if not 0 < wait_timeout <= 300:
@@ -97,6 +97,7 @@ class SettingsUISession:
         self.store = credential_store or CredentialStore()
         self.persist_profile = persist_profile
         self.persist_profile_fields = persist_profile_fields
+        self.on_model_state_changed = on_model_state_changed
         # Called with the binding and the verified apply record after the
         # server confirmed a session apply on the same connection; persists
         # the URL-bound server profile. The record may be None (nothing
@@ -386,6 +387,8 @@ class SettingsUISession:
             self._models_result = operation if mutation else None
             if isinstance(result, tuple) and operation == "switch" and isinstance(result[1], Mapping):
                 self._models_result = "switch_reloaded" if result[1].get("reloaded") is True else "switch_saved"
+        if operation in ("switch", "load", "unload") and self.on_model_state_changed is not None:
+            self.on_model_state_changed()
         return self.view()
 
     async def models_read(self):

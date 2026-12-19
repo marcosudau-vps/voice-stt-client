@@ -48,7 +48,7 @@ def _model(lane: ModelLane, report: ModelHealth) -> Indicator:
     if lane.engine is None and lane.model is None:
         return Indicator("Nicht bestätigt")
     confirmed = report.evidence == ModelEvidence.CONFIRMED
-    title = "Beim Verbinden geladen" if confirmed else "Konfiguriert"
+    title = "Beim letzten Abruf geladen" if confirmed else "Konfiguriert"
     detail = f"Engine: {lane.engine or 'Nicht bestätigt'}\nModell: {lane.model or 'Nicht bestätigt'}"
     if lane.shared_with_final:
         detail += "\nGemeinsam mit Final"

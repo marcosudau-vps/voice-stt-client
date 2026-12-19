@@ -170,7 +170,7 @@ class TestOverviewProjection(unittest.TestCase):
         state = project_overview(demo_runtime(models=models), CLIENT)
         self.assertEqual(state.server, SERVER_ID)
         self.assertEqual(state.client, CLIENT_ID)
-        self.assertEqual(state.final_model.title, "Beim Verbinden geladen")
+        self.assertEqual(state.final_model.title, "Beim letzten Abruf geladen")
         self.assertIn("large-v3-turbo", state.realtime_model.detail)
         self.assertIn("Gemeinsam mit Final", state.realtime_model.detail)
         models["models"].update(loaded=False, state="unloaded")
@@ -229,6 +229,29 @@ class TestSessionMetadata(Harness):
         self.assertEqual(sum(path == "/health" for _, path, _ in http.calls), 1)
         self.assertEqual(http.admin_requests, [])
         self.assertEqual(runtime.get_snapshot().server_metadata.scope, runtime.get_snapshot().scope)
+
+    async def test_model_refresh_replaces_both_old_lanes_on_the_same_connection(self):
+        http = self.world.a.http
+        http.health = deepcopy(HEALTH)
+        runtime, _ = await self.start()
+        await until(lambda: runtime.get_snapshot().server_metadata.models is not None)
+        first = runtime.get_snapshot()
+        self.assertIn("large-v3-turbo", project_overview(first, CLIENT).final_model.detail)
+        http.health = {"models": {"loaded": False, "state": "unloaded", "active": {
+            "final": {"engine": "kroko_onnx", "model": "kroko-de-pro-32-l"},
+            "realtime": {"engine": "kroko_onnx", "model": "kroko-de-pro-32-l", "sharedWithFinal": True},
+        }}}
+        runtime.settings_ui_session().on_model_state_changed()
+        self.assertIsNone(runtime.get_snapshot().server_metadata.models)
+        await until(lambda: runtime.get_snapshot().server_metadata.models is not None)
+        snapshot = runtime.get_snapshot()
+        self.assertEqual(snapshot.scope, first.scope)
+        overview = project_overview(snapshot, CLIENT)
+        for lane in (overview.final_model, overview.realtime_model):
+            self.assertEqual(lane.title, "Konfiguriert")
+            self.assertIn("kroko-de-pro-32-l", lane.detail)
+        self.assertEqual(sum(path == "/health" for _, path, _ in http.calls), 2)
+        self.assertFalse(http.admin_requests)
 
     async def test_late_model_response_after_reconnect_cannot_publish(self):
         http = self.world.a.http

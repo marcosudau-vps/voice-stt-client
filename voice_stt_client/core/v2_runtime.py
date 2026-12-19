@@ -636,14 +636,21 @@ class V2Runtime:
     def _metadata_lost(self, _binding):
         if self._model_task is not None:
             self._model_task.cancel()
-        self._model_scope = self._model_health = None
+        self._model_scope = self._model_health = self._model_task = None
 
-    def _read_session_metadata(self):
+    def _refresh_model_health(self):
+        self._read_session_metadata(refresh=True)
+
+    def _read_session_metadata(self, *, refresh=False):
         binding = self.session.binding
+        if binding is None or self._closing:
+            return
         endpoint = self.session.config.url
         scope = SessionScope(display_endpoint(endpoint), binding.generation, binding.session_id)
-        if scope == self._model_scope:
+        if scope == self._model_scope and not refresh:
             return
+        if self._model_task is not None:
+            self._model_task.cancel()
         self._model_scope, self._model_health = scope, None
         http = self.settings.http
 
@@ -653,11 +660,14 @@ class V2Runtime:
             except (SettingsError, OSError, TimeoutError):
                 return
             if (response.status == 200 and not self._closing and self.session.binding is binding
-                    and self.session.config.url == endpoint and self.settings.http is http):
+                    and self.session.config.url == endpoint and self.settings.http is http
+                    and asyncio.current_task() is self._model_task):
                 self._model_health = parse_model_health(response.body)
                 self._publish()
 
         self._model_task = asyncio.create_task(load(), name='v2-session-model-health')
+        if refresh:
+            self._publish_safely()
 
     def _publish(self, confirmed_finals=()):
         if self.on_snapshot_change:
@@ -825,7 +835,7 @@ class V2Runtime:
             raise SettingsError('core_unavailable')
         session = SettingsUISession(self.settings, self.controls, self.mirror,
             persist_profile=self._persist, confirm_profile=self._confirm_session,
-            persist_profile_fields=self._persist)
+            persist_profile_fields=self._persist, on_model_state_changed=self._refresh_model_health)
         # Leases are origin-bound; a committed switch invalidates all of them.
         self._settings_leases = [s for s in self._settings_leases if s.active] + [session]
         return session

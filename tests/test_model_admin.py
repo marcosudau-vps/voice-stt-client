@@ -126,6 +126,18 @@ class Core(unittest.IsolatedAsyncioTestCase):
         view = await self.ui.models_switch(TINY, TINY, True, expected=SHARED)
         self.assertEqual(view.models.last_result, "switch_saved")
 
+    async def test_confirmed_switch_refreshes_public_model_status_but_rejection_does_not(self):
+        self.http.life.update(loaded=False, state="unloaded")
+        notifications = []
+        self.ui.on_model_state_changed = lambda: notifications.append(True)
+        await self.verified()
+        with self.assertRaises(SettingsError):
+            await self.ui.models_switch(PRO, PRO, True, expected=SHARED)
+        self.assertEqual(notifications, [])
+        view = await self.ui.models_switch(TINY, TINY, True, expected=SHARED)
+        self.assertEqual(view.models.last_result, "switch_saved")
+        self.assertEqual(notifications, [True])
+
     async def test_client_validation_rejects_before_any_mutation(self):
         await self.verified()
         cases = ((PRO, PRO, True, "model_unavailable"), ("faster_whisper/medium", FINAL, True, "model_unavailable"),
