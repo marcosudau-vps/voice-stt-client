@@ -11,6 +11,8 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
+import json
+import logging
 import random
 import ssl
 from urllib.parse import urlsplit
@@ -88,7 +90,7 @@ class V2TransportConfig:
     client_commit: str = __commit__
     manual: bool = True
     wake_word: bool = False
-    wake_word_ids: tuple[str, ...] = ()
+    wake_word_ids: tuple[str, ...] | None = ()
     suppress_manual: bool = False
     suppress_wake_word: bool = False
     connect_timeout: float = 15
@@ -103,6 +105,7 @@ class V2TransportConfig:
     capacity_min: float = 10
     command_retries: int = 1
     max_pending: int = 16
+    setup_settings: dict | None = field(default=None, repr=False)
 
     def __post_init__(self):
         for key in ("connect_timeout", "admission_timeout", "bootstrap_timeout", "ack_timeout",
@@ -136,6 +139,16 @@ class _SameEndpointConnect(connect):
         # The configured endpoint, HTTP preflight and WebSocket must agree.
         # Never follow a redirect, even within the same origin.
         return exc
+
+
+class _NoWireDebug(logging.LoggerAdapter):
+    def isEnabledFor(self, level):
+        # websockets DEBUG logs the text frames, including admin.authenticate.
+        return level > logging.DEBUG and super().isEnabledFor(level)
+
+
+class ConfigTransportError(RuntimeError):
+    """Safe error code, without wire content."""
 
 
 Bootstrap = Callable[["V2STTSession", SessionBinding], Awaitable[None]]
@@ -175,6 +188,8 @@ class V2STTSession:
         self.validate_admission: Callable[[p.HelloAccepted], None] | None = None
         self._ws = None
         self._tracker: CommandTracker | None = None
+        self._config_pending = {}
+        self._configuring_settings = None
         self._runner: asyncio.Task | None = None
         self._receiver: asyncio.Task | None = None
         self._stop = asyncio.Event()
@@ -190,7 +205,7 @@ class V2STTSession:
 
     @property
     def pending_count(self):
-        return self._tracker.pending_count if self._tracker else 0
+        return (self._tracker.pending_count if self._tracker else 0) + len(self._config_pending)
 
     def set_desired_suppression(self, manual: bool, wake_word: bool):
         """Run-memory intent only; never an optimistic server confirmation."""
@@ -379,14 +394,16 @@ class V2STTSession:
         try:
             hello = p.build_hello(clientVersion=c.client_version, clientCommit=c.client_commit,
                 clientRunId=self.client_run_id, manual=c.manual, wakeWord=c.wake_word,
-                wakeWordIds=list(c.wake_word_ids), suppressManual=True, suppressWakeWord=True)
+                wakeWordIds=None if c.wake_word_ids is None else list(c.wake_word_ids),
+                suppressManual=True, suppressWakeWord=True, settings=c.setup_settings)
         except (p.ProtocolError, TypeError):
             raise ConnectionFailure(ConnectionIssue(Check.PROFILE, "invalid_local_hello",
                                                     settings_action=True)) from None
         self._ws = await asyncio.wait_for(self._connector(
             c.url, open_timeout=c.connect_timeout, close_timeout=c.close_timeout,
             ping_interval=c.ping_interval, ping_timeout=c.ping_timeout,
-            max_size=4 * 1024 * 1024, max_queue=16), c.connect_timeout)
+            max_size=4 * 1024 * 1024, max_queue=16,
+            logger=_NoWireDebug(logging.getLogger("websockets.client"), {})), c.connect_timeout)
         self._passed(Check.UPGRADE)
         self._state(V2TransportState.ACCEPTING, retry=RetryActivity.ATTEMPTING)
         await asyncio.wait_for(self._ws.send(p.encode_client_message(hello)), c.ack_timeout)
@@ -430,7 +447,11 @@ class V2STTSession:
 
     async def _configure(self, binding):
         try:
-            await asyncio.wait_for(self.bootstrap(self, binding), self.config.bootstrap_timeout)
+            self._configuring_settings = binding
+            try:
+                await asyncio.wait_for(self.bootstrap(self, binding), self.config.bootstrap_timeout)
+            finally:
+                self._configuring_settings = None
             if not self._current(binding):
                 raise TransportLost("transport_lost")
             # A run-pause change during the ack wait must be applied before
@@ -486,6 +507,17 @@ class V2STTSession:
             return False
         if isinstance(message, p.CommandAck):
             return self._tracker.resolve(message, binding.generation)
+        if isinstance(message, (p.ConfigReply, p.AdminReply)):
+            pending = self._config_pending.get(message.commandId)
+            if pending is None or message.sessionId != binding.session_id:
+                return False
+            expected, operation, target, response = pending
+            if (not isinstance(message, expected) or message.operation != operation or response.done()
+                    or isinstance(message, p.ConfigReply) and message.target != target
+                    and not (message.target is None and message.status >= 400)):
+                return False
+            response.set_result(message)
+            return True
         if isinstance(message, (p.Event, p.Snapshot)):
             if message.sessionId != binding.session_id:
                 return False
@@ -582,6 +614,62 @@ class V2STTSession:
                 await self._close_socket()
             raise
 
+    def config_session_available(self, binding):
+        return self._current(binding) and (self.is_ready or (
+            self.status.state == V2TransportState.CONFIGURING
+            and self._configuring_settings is binding
+            and all(binding.accepted.snapshot.payload.get("trigger", {}).get(
+                "suppressed", {}).get(name) is True for name in ("manual", "wakeWord"))))
+
+    async def config_exchange(self, binding, kind, operation, *, target=None, admin_key=None, **fields):
+        """One exchange on the admitted socket, independent of STT command replay."""
+        bootstrap = kind == "config.request" and target == "session" and admin_key is None
+        def available():
+            return self.config_session_available(binding) if bootstrap else self.is_ready and self._current(binding)
+        if not available():
+            raise ConfigTransportError("transport_unavailable")
+        if kind not in ("config.request", "admin.authenticate", "admin.logout"):
+            raise p.ProtocolError("unknown config channel request")
+        if kind not in binding.accepted.payload.get("features", ()):
+            raise ConfigTransportError("config_feature_unavailable")
+        if self.pending_count >= self.config.max_pending:
+            raise ConfigTransportError("config_queue_full")
+        if {"commandId", "sessionId", "protocolVersion", "type", "adminKey"} & fields.keys():
+            raise p.ProtocolError("config envelope is owned by transport")
+        if admin_key is not None:
+            address = urlsplit(self.config.url)
+            if address.scheme != "wss" and address.hostname not in ("127.0.0.1", "localhost", "::1"):
+                raise ConfigTransportError("tls_required")
+        command_id = p.new_id()
+        payload = dict(fields, type=kind, protocolVersion=p.PROTOCOL_VERSION,
+                       sessionId=binding.session_id, commandId=command_id)
+        expected = p.AdminReply
+        if kind == "config.request":
+            expected = p.ConfigReply
+            payload.update(operation=operation, target=target)
+        if admin_key is not None:
+            payload["adminKey"] = admin_key
+        wire = json.dumps(payload, allow_nan=False, separators=(",", ":"), ensure_ascii=True)
+        del payload, admin_key
+        if len(wire) > 256 * 1024:
+            raise ConfigTransportError("config_request_too_large")
+        response = asyncio.get_running_loop().create_future()
+        self._config_pending[command_id] = (expected, operation, target, response)
+        try:
+            async with asyncio.timeout(self.config.ack_timeout):
+                try:
+                    await self._ws.send(wire)
+                finally:
+                    del wire
+                result = await response
+                if result is None or not available():
+                    raise ConfigTransportError("config_outcome_unknown")
+                return result
+        except (TimeoutError, OSError, ConnectionClosed):
+            raise ConfigTransportError("config_outcome_unknown") from None
+        finally:
+            self._config_pending.pop(command_id, None)
+
     async def send_audio(self, pcm: bytes, sample_rate: int, channels: int = 1,
                          frames: int | None = None, *, binding: SessionBinding | None = None) -> bool:
         current = self.binding if binding is None else binding
@@ -613,6 +701,11 @@ class V2STTSession:
 
     async def _cleanup(self):
         binding, self.binding = self.binding, None
+        for _, _, _, response in self._config_pending.values():
+            if not response.done():
+                # Set a value so a simultaneous failed send cannot orphan an
+                # unhandled Future exception.
+                response.set_result(None)
         if self._tracker:
             self._tracker.close()
         if self._receiver:

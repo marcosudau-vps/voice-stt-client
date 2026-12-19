@@ -35,6 +35,7 @@ from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidStatu
 from . import protocol_v2 as p
 from .controller import CommandResult
 from .settings_service import (NA_KEYS, SettingsError, SettingsHTTP, read_connection_metadata,
+                               validate_wake_preference, session_preference, profile_value_error,
                                read_public_connection_data)
 from .server_metadata import build_identity
 from .v2_connection_diagnosis import (ConnectionCheck, ConnectionFailure, ConnectionIssue, ConnectionSeverity,
@@ -181,26 +182,27 @@ def _repairs(profile, schema, requested, catalog):
     if migrated.unresolved or set(migrated.issues) - {"wake_selection_unavailable"}:
         repairs.append(("profile", "profile_repair_required"))
     try:
-        catalog.validate_selection(migrated.wake_word_ids, backend=requested["wakeWord.inferenceBackend"],
-                                   required=migrated.wake_word)
+        validate_wake_preference(catalog, migrated.wake_word_ids, migrated.wake_word, requested)
     except SettingsError as error:
         repairs.append(("wakeWord.selection", error.code))
-    bundle = {key: p._thaw(value.default_value) for key, value in schema.items() if value.scope == "session"}
+    from .settings_contract import Definition, cross_field_errors
+    typed = any(isinstance(definition, Definition) for definition in schema.values())
+    bundle = dict(requested) if typed else {
+        key: p._thaw(value.default_value) for key, value in schema.items() if value.scope == "session"}
     for key, value in migrated.desired_settings.items():
-        if key not in NA_KEYS:
+        if not typed and key not in NA_KEYS:
             continue
         if key not in schema:
             repairs.append((key, "unknown_key"))
             continue
-        try:
-            schema[key].validate(value)
+        if not session_preference(schema[key], key):
+            repairs.append((key, "not_a_session_preference"))
+        elif error := profile_value_error(schema[key], value):
+            repairs.append((key, error))
+        else:
             bundle[key] = value
-        except SettingsError as error:
-            repairs.append((key, error.code))
-    for key, value in bundle.items():
-        for other in schema[key].constraints.get("lessThanKeys", ()) if key in schema else ():
-            if other in bundle and value >= bundle[other]:
-                repairs.append((key, "cross_field_conflict"))
+    for key, _ in cross_field_errors(schema, bundle):
+        repairs.append((key, "cross_field_conflict"))
     return tuple(dict.fromkeys(repairs))
 
 
@@ -235,7 +237,7 @@ async def probe_server_candidate(http, candidate: ServerCandidate, profile, *, c
         if not state["ready"]:
             return result(False, "not_ready", "server_not_ready" if ok else "server_unhealthy")
         try:
-            info, schema, (definitions, revision, requested, _, parsed) = await read_connection_metadata(
+            info, schema, (definitions, revision, requested, effective, parsed, states) = await read_connection_metadata(
                 http, include_info=True)
         except ConnectionFailure as error:
             state["diagnosis"] = issue = error.issue
@@ -254,16 +256,17 @@ async def probe_server_candidate(http, candidate: ServerCandidate, profile, *, c
         # The wire allows empty/dev identity. Never surface arbitrary commit text.
         identity["serverCommit"] = verified.commit or ("unknown" if schema.get("serverCommit") == "unknown" else None)
         state["identity"] = p._freeze(identity)
+        defaults = effective if states else requested
         state.update(server_settings_revision=revision, catalog_revision=parsed.revision,
-                     wake_backend=requested.get("wakeWord.inferenceBackend"))
+                     wake_backend=defaults.get("wakeWord.inferenceBackend"))
         checked = profile
         if origin is not None and origin.lenient:
             from .server_profiles import resolve_session_profile, session_part
             stored = origin.stored if origin.stored is not None else session_part(profile)
-            used, fallbacks = resolve_session_profile(stored, definitions, requested, parsed)
+            used, fallbacks = resolve_session_profile(stored, definitions, defaults, parsed)
             checked = type(profile)(**{**deepcopy(profile.__dict__), **used})
             state["profile_fallbacks"] = tuple(p._freeze(item.as_dict()) for item in fallbacks)
-        repairs = _repairs(checked, definitions, requested, parsed)
+        repairs = _repairs(checked, definitions, defaults, parsed)
         if repairs:
             state["repairs"] = repairs
             return result(False, "profile_repair_required", "profile_repair_required")

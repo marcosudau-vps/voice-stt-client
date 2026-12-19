@@ -78,7 +78,16 @@ class EditorMapping(unittest.TestCase):
         self.assertEqual(len(numeric), 46)
         self.assertEqual(len(hotkeys), 6)
         self.assertEqual(sum(e.widget == "slider_spin" for e in numeric), 21)
-        self.assertEqual(sum(e.widget == "server_slider_spin" for e in numeric), 25)
+        self.assertEqual(sum(e.widget == "server_slider_spin" for e in numeric), 19)
+        exact_integer_editors = {e.id: e.datatype for e in c.tree.walk() if e.widget == "exact_int"}
+        self.assertEqual(exact_integer_editors, {
+            "session.activation.segmentWatchdogWarningMs": "int",
+            "session.wakeWord.cooldownMs": "int",
+            "session.wakeWord.preRollMs": "int",
+            "admin.activation.segmentWatchdogWarningMs": "int",
+            "admin.wakeWord.cooldownMs": "int",
+            "admin.wakeWord.preRollMs": "int",
+        })
         self.assertFalse(c.loaded.diagnostics)
         self.assertTrue(all(e.widget == "client_hotkey" for e in hotkeys))
 

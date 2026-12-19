@@ -210,9 +210,26 @@ def register_types(registry: TypeRegistry, *, widget_factory: Callable[[str, Any
 def load_settings_catalog(registry: TypeRegistry | None = None, *, bindings_path: Path = BINDINGS_PATH,
                           layout_path: Path = LAYOUT_PATH) -> SettingsCatalog:
     bindings = read_bindings(bindings_path)
-    catalog = build_catalog(bindings)
     registry = registry if registry is not None else register_types(default_registry())
-    loaded = load_catalog_layout(catalog, layout_path, registry=registry, use_env=False)
+    alternatives = {entry_id: alternative for entry_id, entry in bindings["entries"].items()
+                    if (alternative := entry.get("editor_when_available"))
+                    and alternative["widget"] in registry.widgets}
+    layout = layout_path
+    if alternatives:
+        with open(layout_path, encoding="utf-8") as handle:
+            layout = json.load(handle)
+
+        def place_editors(node):
+            if alternative := alternatives.get(node.get("ref")):
+                node["widget"] = alternative["widget"]
+            for child in node.get("children", ()):
+                place_editors(child)
+
+        place_editors(layout["root"])
+        for entry_id, alternative in alternatives.items():
+            bindings["entries"][entry_id]["datatype"] = alternative["datatype"]
+    catalog = build_catalog(bindings)
+    loaded = load_catalog_layout(catalog, layout, registry=registry, use_env=False)
     errors = [d for d in loaded.diagnostics if d.severity is Severity.ERROR]
     if errors or loaded.tree is None:
         raise CatalogError("; ".join(f"{d.code}: {d.message} ({d.location})" for d in errors[:8]))

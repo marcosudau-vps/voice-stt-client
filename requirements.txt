@@ -7,5 +7,5 @@ PyYAML>=6.0,<7.0
 # angesteuert. pyusb und libusb-package kommen transitiv mit; der Client
 # fasst den USB-Teil des Geraets nicht mehr selbst an.
 led-controller-version-3[configurator]==3.0.5
-dynamic-settings-widget==2.0.0
+dynamic-settings-widget==2.1.0
 dynamic-icon-engine==1.0.0

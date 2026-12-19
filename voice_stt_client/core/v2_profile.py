@@ -27,7 +27,7 @@ class V2Profile:
     schema_version: int = PROFILE_VERSION
     manual: bool = True
     wake_word: bool = False
-    wake_word_ids: list[str] = field(default_factory=list)
+    wake_word_ids: list[str] | None = None
     desired_settings: dict = field(default_factory=dict)
     controls: dict = field(default_factory=lambda: asdict(ControlConfig()))
     unresolved: dict = field(default_factory=dict)
@@ -41,7 +41,8 @@ class V2Profile:
             raise ValueError("trigger flags must be boolean")
         if not self.manual and not self.wake_word:
             raise ValueError("at least one configured trigger required")
-        if not isinstance(self.wake_word_ids, list) or not all(isinstance(x, str) and x.strip() for x in self.wake_word_ids):
+        if self.wake_word_ids is not None and (not isinstance(self.wake_word_ids, list)
+                or not all(isinstance(x, str) and x.strip() for x in self.wake_word_ids)):
             raise ValueError("wake IDs must be strings")
         if not all(isinstance(x, dict) for x in (self.desired_settings, self.controls, self.unresolved, self.retired)):
             raise ValueError("profile maps required")
@@ -139,7 +140,7 @@ def migrate_profile(raw: dict, catalog=None) -> V2Profile:
         profile.issues.append("invalid_trigger_profile")
     if profile.unresolved:
         profile.issues.append("migration_values_need_repair")
-    if catalog is not None and profile.wake_word_ids:
+    if catalog is not None and profile.wake_word and profile.wake_word_ids:
         try:
             catalog.validate_selection(profile.wake_word_ids)
         except ValueError:

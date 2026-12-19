@@ -121,6 +121,11 @@ class CatalogModel:
     problems: tuple[str, ...]
     lanes: tuple[str, ...]
     loaded: bool
+    switch_requires_license_check: bool = False
+
+    @property
+    def selectable(self) -> bool:
+        return self.available or self.switch_requires_license_check
 
     @property
     def value(self) -> str:
@@ -218,9 +223,15 @@ def _catalog(raw) -> tuple[CatalogModel, ...]:
         if (not isinstance(problems, list) or not all(isinstance(item, str) for item in problems)
                 or not isinstance(lanes, list) or not set(lanes) <= {"final", "realtime"}):
             raise SettingsError("invalid_models_response")
+        validation = str(entry.get("validationState") or "UNKNOWN")
+        needs_check = (
+            engine == KROKO_ENGINE
+            and validation in {"VALIDATED", "LOAD_VERIFIED"}
+            and entry.get("switchRequiresLicenseCheck") is True
+        )
         item = CatalogModel(identifier, engine, _bool(entry.get("available")), _bool(entry.get("eligible")),
-                            str(entry.get("validationState") or "UNKNOWN"), tuple(p[:200] for p in problems[:8]),
-                            tuple(lanes), _bool(entry.get("loaded")))
+                            validation, tuple(p[:200] for p in problems[:8]),
+                            tuple(lanes), _bool(entry.get("loaded")), needs_check)
         if item.value in seen:
             raise SettingsError("invalid_models_response")
         seen.add(item.value)
@@ -298,7 +309,7 @@ def validate_selection(snapshot: ModelsSnapshot, selection: Selection) -> dict:
         if entry is None:
             raise SettingsError("model_not_in_catalog")
         unchanged = value == (current.final if role == "final" else current.realtime)
-        if not entry.available and not unchanged:
+        if not entry.selectable and not unchanged:
             raise SettingsError("model_unavailable")
     if not selection.shared:
         if realtime == selection.final:

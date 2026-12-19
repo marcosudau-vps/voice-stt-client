@@ -95,6 +95,15 @@ class ModelsPage(PageCase):
         self.pump(lambda: self.page.coordinator.idle)
         self.assertFalse(self.session.access(FINAL_ID).editable)
 
+    def test_pending_pro_is_an_option_with_license_check_label(self):
+        item = next(row for row in self.core.http.catalog_models if row["id"] == PRO.split("/")[1])
+        item["switchRequiresLicenseCheck"] = True
+        self.unlock()
+        options = {option.value: option for option in self.options(FINAL_ID)}
+        self.assertTrue(options[PRO].available)
+        self.assertIn("Lizenzprüfung beim Wechsel", options[PRO].label)
+        self.assertEqual(self.model_writes(), [])
+
     def test_switch_needs_serverwide_confirmation_and_readback(self):
         self.unlock()
         self.session.edit(FINAL_ID, TINY)

@@ -26,6 +26,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
+import hashlib
+import io
 import logging
 import os
 from pathlib import Path
@@ -84,6 +86,7 @@ class PersistReceipt:
     old_released: frozenset
     old_baseline: dict
     changes: tuple
+    old_fallbacks: tuple = ()
 
 
 def deep_merge(base: dict, override: dict) -> dict:
@@ -234,6 +237,10 @@ def dump_yaml(data: dict) -> Callable[[Any], None]:
                                          sort_keys=False)
 
 
+def _fingerprint(content: bytes | None) -> bytes | None:
+    return hashlib.sha256(content).digest() if content is not None else None
+
+
 def migrate_schema(data: dict, path: Path) -> tuple[dict, bool]:
     """(mapping, writable). Unversioned files are version 1; newer ones read-only."""
     version = data.get(SCHEMA_KEY, CONFIG_SCHEMA_VERSION)
@@ -274,6 +281,12 @@ class ConfigLayers:
         self._build, self._plain, self._local_profile = builder, plain, local_profile
         self._lock = threading.RLock()
         self.baseline: dict = {}
+        try:
+            self._disk_fingerprint = _fingerprint(self.persistent_path.read_bytes())
+        except FileNotFoundError:
+            self._disk_fingerprint = None
+        except OSError:
+            self._disk_fingerprint = b"unreadable"
 
     def __deepcopy__(self, memo):
         return self
@@ -282,11 +295,12 @@ class ConfigLayers:
         return self
 
     # -- composition -----------------------------------------------------------------
-    def _override_data(self) -> list:
+    def _override_data(self, released=None) -> list:
         layers = []
+        released = self.released if released is None else released
         for layer in self.overrides:
             data = deepcopy(layer.data)
-            for path in self.released:
+            for path in released:
                 remove_path(data, path)
             layers.append((layer.source, layer.label, data))
         return layers
@@ -368,7 +382,28 @@ class ConfigLayers:
             self.released = self.released | {tuple(path) for path in paths}
 
     # -- persistence -------------------------------------------------------------------
-    def persist(self, candidate_plain: dict) -> PersistReceipt:
+    def resolve_resets(self, paths) -> dict:
+        """Preview the existing layer resolution with these overrides removed."""
+        with self._lock:
+            persistent = self._clean_persistent(self.persistent)
+            for path in paths:
+                remove_path(persistent, path)
+            merged = deep_merge(self.packaged, persistent)
+            for _, _, data in self._override_data(self.released.difference(paths)):
+                merged = deep_merge(merged, data)
+            return self._plain(self._build(merged))
+
+    def disk_matches(self) -> bool:
+        with self._lock:
+            try:
+                fingerprint = _fingerprint(self.persistent_path.read_bytes())
+            except FileNotFoundError:
+                fingerprint = None
+            except OSError:
+                return False
+            return fingerprint == self._disk_fingerprint
+
+    def persist(self, candidate_plain: dict, *, resets=(), check_disk=False) -> PersistReceipt:
         """Apply the candidate's change set to PersistentConfig, atomically."""
         with self._lock:
             changes = {}
@@ -388,15 +423,25 @@ class ConfigLayers:
             path = self.persistent_path
             existed = path.exists()
             old_bytes = path.read_bytes() if existed else None
+            if check_disk and _fingerprint(old_bytes) != self._disk_fingerprint:
+                raise ConfigPersistenceError("stale_revision", path)
+            resets = frozenset(resets)
+            for leaf in resets:
+                changes.pop(leaf, None)
+            removals = {leaf for leaf in resets if has_path(self.persistent, leaf)}
+            reset_effects = removals | (resets & self.released)
             receipt = PersistReceipt(path, existed, old_bytes, deepcopy(self.persistent), self.released,
-                                     deepcopy(self.baseline), tuple(sorted(changes)))
-            if not changes:
+                                     deepcopy(self.baseline), tuple(sorted(changes.keys() | reset_effects)),
+                                     self.fallbacks)
+            if not receipt.changes:
                 return receipt
             if not self.writable:
                 raise ConfigPersistenceError(self.read_only_reason or "config_schema_newer", path)
             persistent = deepcopy(self.persistent) if (existed or self.persistent) else self.default_document()
             for leaf, value in changes.items():
                 set_path(persistent, leaf, value)
+            for leaf in removals:
+                remove_path(persistent, leaf)
             persistent[SCHEMA_KEY] = CONFIG_SCHEMA_VERSION
             # Validation on save: the persistent layer (with unchanged load
             # fallbacks still applied) must be a valid configuration by itself.
@@ -409,22 +454,30 @@ class ConfigLayers:
                 self._build(deep_merge(self.packaged, trial))
             except (ValueError, TypeError) as exc:
                 raise ConfigPersistenceError("persistent_config_invalid", path) from exc
-            try:
-                _atomic_write(path, dump_yaml(persistent))
-            except OSError as exc:
-                raise ConfigPersistenceError("config_write_failed", path) from exc
+            if changes or removals:
+                content = io.StringIO(newline=os.linesep)
+                dump_yaml(persistent)(content)
+                serialized = content.getvalue().encode("utf-8")
+                try:
+                    _atomic_write(path, lambda handle: handle.write(serialized), "wb")
+                except OSError as exc:
+                    raise ConfigPersistenceError("config_write_failed", path) from exc
+                self._disk_fingerprint = _fingerprint(serialized)
             overrides = self.override_paths()
             released = set(self.released)
             for leaf in changes:
                 if self._overridden(leaf, overrides):
                     released.add(leaf)
-            self.persistent = persistent
-            self.released = frozenset(released)
+            if changes or removals:
+                self.persistent = persistent
+            self.released = frozenset(released) - resets
             self.fallbacks = tuple(f for f in self.fallbacks
-                                   if not any(f.path[:len(c)] == c for c in changes))
+                                   if not any(f.path[:len(c)] == c for c in changes.keys() | removals))
             baseline = deepcopy(self.baseline)
             for leaf, value in changes.items():
                 set_path(baseline, leaf, value)
+            for leaf in resets:
+                set_path(baseline, leaf, get_path(candidate_plain, leaf))
             self.baseline = baseline
             logger.info("Configuration saved to %s (%d changed setting(s))", path, len(changes))
             return receipt
@@ -440,6 +493,8 @@ class ConfigLayers:
             self.persistent = deepcopy(receipt.old_persistent)
             self.released = receipt.old_released
             self.baseline = deepcopy(receipt.old_baseline)
+            self.fallbacks = receipt.old_fallbacks
+            self._disk_fingerprint = _fingerprint(receipt.old_bytes)
 
     def default_document(self) -> dict:
         """Complete PersistentConfig of layers 1+2 (no overrides, no session profile)."""

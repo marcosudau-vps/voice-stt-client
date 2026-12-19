@@ -18,7 +18,8 @@ from .activation_mirror import ACTIVATION_TERMINALS, freeze
 from .command_tracker import TransportLost
 from .credential_store import CredentialStore, credential_target
 from .model_admin import ModelsView, Selection
-from .settings_service import SettingsError, NA_KEYS, UNSUPPORTED_SESSION
+from .settings_contract import Facet, Operation, UNSET
+from .settings_service import SettingsError, NA_KEYS, UNSUPPORTED_SESSION, validate_wake_preference
 from .v2_controls import ControlConfig, ControlIntent, DuplicateControlHotkey, PauseView
 from .v2_profile import V2Profile, migrate_profile
 
@@ -70,6 +71,10 @@ class SettingsUIView:
     models: ModelsView | None = None
     # AP-FINAL-CONNECTION-R03: server profile provenance and fallbacks.
     profile_origin: Mapping | None = None
+    uses_config: bool = False
+    server_schema: Mapping | None = None
+    config_result: object = None
+    config_undo_keys: frozenset[str] = frozenset()
 
 
 class SettingsUISession:
@@ -108,6 +113,8 @@ class SettingsUISession:
         self._models_result = None
         self._lock = asyncio.Lock()
         self._lease_lock = threading.RLock()
+        self._loop = None
+        self._admin_context = None
 
     def invalidate(self):
         with self._lease_lock:
@@ -116,11 +123,40 @@ class SettingsUISession:
 
     def revoke_admin(self):
         with self._lease_lock:
+            context, self._admin_context = self._admin_context, None
             self._admin_epoch += 1
             self._key = None
             self._verified_generation = None
             self._models = None
             self._models_error = self._models_result = None
+            if context is not None:
+                self._loop.call_soon_threadsafe(self._schedule_logout, context)
+
+    def _schedule_logout(self, context):
+        config = self.settings.config
+        config.revoke_local(context)
+        asyncio.create_task(self._finish_logout(context))
+
+    async def _finish_logout(self, context):
+        from .v2_transport import ConfigTransportError
+        try:
+            await self.settings.config.logout(context)
+        except ConfigTransportError:
+            # The Config port remains fail closed for privileged operations.
+            pass
+
+    async def logout_admin(self):
+        self._guard()
+        self.revoke_admin()
+        return self.view()
+
+    def _verified(self, generation):
+        if self._key is None or self._verified_generation != generation:
+            return False
+        if not getattr(self.settings, "uses_config", False):
+            return True
+        grant = self.settings.config.grant
+        return grant is not None and grant.context == self._admin_context
 
     def _guard(self, generation=None):
         if not self.active:
@@ -147,19 +183,23 @@ class SettingsUISession:
         ready = (session.is_ready and binding is not None and view.operations_ready
                  and not view.snapshot_pending and view.session_id == binding.session_id
                  and view.generation == binding.generation)
+        report = self.settings.report()
         return SettingsUIView(self.origin, self.context(), freeze(asdict(self.settings.profile)),
-            freeze(self.settings.schema), self.settings.report(), freeze(self.settings.server_requested),
+            freeze(self.settings.schema), report, freeze(self.settings.server_requested),
             freeze(self.settings.server_effective), self.settings.catalog,
-            self._key is not None and self._verified_generation == generation,
+            self._verified(generation),
             self._credential_saved, credential_target(self.origin) if self.origin else None,
             self.settings.last_metadata_error,
             freeze(view.trigger.get("configured", {}) if ready else {}),
             tuple(view.effective_settings.get("wakeWord.selection", ())) if ready else (),
             ready, self.controls.pause_view, self._models_view(generation),
-            freeze(self.settings.profile_origin.as_view()) if getattr(self.settings, "profile_origin", None) else None)
+            freeze(self.settings.profile_origin.as_view()) if getattr(self.settings, "profile_origin", None) else None,
+            getattr(self.settings, "uses_config", False), freeze(getattr(self.settings, "server_schema", {})),
+            config_undo_keys=self.settings.config.public_undo_keys(report.session_revision,
+                report.states) if getattr(self.settings, "uses_config", False) else frozenset())
 
     def _models_view(self, generation):
-        if self._key is None or self._verified_generation != generation:
+        if not self._verified(generation):
             return None
         service = getattr(self.settings, "models", None)
         if service is None:
@@ -192,19 +232,23 @@ class SettingsUISession:
 
     async def verify(self, key=None, *, remember=False):
         self._guard()
+        self._loop = asyncio.get_running_loop()
         generation = self.settings.session.generation
         self._verified_generation = None
         epoch = self._admin_epoch
         candidate = key or self._key
         if not isinstance(candidate, str) or not candidate or "\r" in candidate or "\n" in candidate:
             raise SettingsError("admin_key_required")
-        await self.settings.verify_admin(candidate, origin=self.origin)
+        grant = await self.settings.verify_admin(candidate, origin=self.origin)
         with self._lease_lock:
+            if not self.active or epoch != self._admin_epoch:
+                if getattr(self.settings, "uses_config", False):
+                    self._schedule_logout(grant.context)
+                raise SettingsError("connection_changed" if self.active else "dialog_closed")
             self._guard(generation)
-            if epoch != self._admin_epoch:
-                raise SettingsError("connection_changed")
             self._key = candidate
             self._verified_generation = generation
+            self._admin_context = grant.context if getattr(self.settings, "uses_config", False) else None
         if remember:
             # Persistence failure leaves a verified process-memory key, never
             # a plaintext fallback. The UI displays the differentiated error.
@@ -218,8 +262,7 @@ class SettingsUISession:
         if self.origin is None:
             raise SettingsError("invalid_http_origin")
         generation = self.settings.session.generation
-        self._key = None
-        self._verified_generation = None
+        self.revoke_admin()
         await asyncio.to_thread(self.store.delete, self.origin)
         self._guard(generation)
         self._credential_saved = False
@@ -252,6 +295,37 @@ class SettingsUISession:
             raise
         self._guard(generation)
         return self.view()
+
+    async def config_operation(self, facet, operation, key=None, *, value=UNSET, base_revision=None,
+                               changes=(), operations=None, filters=None, privileged=False, single_request=False,
+                               expected_context=None):
+        self._guard()
+        facet, operation = Facet(facet), Operation(operation)
+        context = self.context()
+        generation, epoch = context.generation, self._admin_epoch
+        if expected_context is not None and context != expected_context:
+            raise SettingsError("apply_context_changed")
+        credential = self._key if privileged else None
+
+        def authorize():
+            self._guard(generation)
+            if self.context().session_id != context.session_id:
+                raise SettingsError("apply_context_changed")
+            if privileged and (epoch != self._admin_epoch or credential != self._key
+                               or self._verified_generation != generation or credential is None):
+                raise SettingsError("admin_check_required")
+
+        authorize()
+        if privileged and not single_request and not self._verified(generation):
+            await self.verify(credential)
+            authorize()
+        result = await self.settings.config_operation(
+            facet, operation, key, value=value, base_revision=base_revision, changes=changes,
+            operations=operations, filters=filters, admin_key=credential if single_request else None,
+            authorize=authorize, privileged=privileged)
+        if privileged and result.status in (401, 403):
+            self.revoke_admin()
+        return replace(self.view(), config_result=result)
 
     # -- admin engine/model facet (AP-FINAL-DELIVERY) ---------------------------
     async def _models_call(self, operation, *, expected_context=None, mutation=True, **kwargs):
@@ -350,10 +424,13 @@ class SettingsUISession:
         # acknowledged, represented fields may be repaired; unknowns survive.
         candidate.unresolved = deepcopy(self.settings.profile.unresolved)
         candidate.retired = deepcopy(self.settings.profile.retired)
+        typed = getattr(self.settings, "uses_config", False)
+        local_repairs = ("wake_words", "session.mode", "session.trigger_flags", "hotkey")
         for key in repair_fields:
-            if key not in ("wake_words", "session.mode", "session.trigger_flags", "hotkey", *NA_KEYS):
+            is_preference = self.settings.can_profile_edit(key) if typed else key in NA_KEYS
+            if key not in local_repairs and not is_preference:
                 raise SettingsError("unsupported_profile_repair")
-            if key in NA_KEYS and key not in candidate.desired_settings:
+            if is_preference and key not in candidate.desired_settings:
                 raise SettingsError("profile_repair_value_required")
             candidate.unresolved.pop(key, None)
         candidate = migrate_profile({"v2_profile": asdict(candidate)}, self.settings.catalog)
@@ -362,8 +439,25 @@ class SettingsUISession:
         candidate.require_ready()
         if self.settings.catalog is None or self.settings.catalog_stale:
             raise SettingsError("catalog_unavailable")
-        self.settings.catalog.validate_selection(candidate.wake_word_ids,
-            backend=self.settings.server_requested["wakeWord.inferenceBackend"], required=candidate.wake_word)
+        old = self.settings.profile
+        # A profile RESET in an already wake-capable session uses that
+        # session's admission baseline even if today's server default changed.
+        check_selection = candidate.wake_word and (not typed or candidate.wake_word_ids is not None
+                                                   or not old.wake_word or candidate.manual != old.manual)
+        defaults = self.settings.admission_defaults if typed else self.settings.server_requested
+        ids = validate_wake_preference(self.settings.catalog, candidate.wake_word_ids, check_selection, defaults)
+        if candidate.wake_word and candidate.wake_word_ids is not None:
+            candidate.wake_word_ids = list(ids)
+        if typed:
+            if (not candidate.wake_word and candidate.wake_word_ids
+                    and candidate.wake_word_ids != old.wake_word_ids):
+                raise SettingsError("wake_word_selection_not_allowed")
+            changes = {key: value for key, value in candidate.desired_settings.items()
+                       if old.desired_settings.get(key, UNSET) != value}
+            if changes:
+                self.settings._validate_changes(changes, "session", candidate.desired_settings)
+            ControlConfig(**candidate.controls)
+            return candidate
         for key in candidate.desired_settings:
             if key not in (*NA_KEYS, *UNSUPPORTED_SESSION):
                 raise SettingsError("not_individually_startable")
@@ -406,7 +500,8 @@ class SettingsUISession:
                         fields.add(field)
                     elif (isinstance(field, (list, tuple)) and len(field) == 2
                           and field[0] == "desired" and isinstance(field[1], str)
-                          and field[1] in NA_KEYS):
+                          and (self.settings.can_profile_edit(field[1]) if getattr(self.settings, "uses_config", False)
+                               else field[1] in NA_KEYS)):
                         fields.add(tuple(field))
                     else:
                         raise SettingsError("invalid_profile")
@@ -419,12 +514,26 @@ class SettingsUISession:
             # mirror still protects open input on the same connection.
             same_binding = (current.session_id is not None and mirror.session_id == current.session_id
                             and mirror.generation == current.generation)
-            active = (old.manual, old.wake_word, tuple(old.wake_word_ids) if old.wake_word else ())
+            active = (old.manual, old.wake_word, tuple(old.wake_word_ids or ()) if old.wake_word else ())
             if same_binding:
                 active = (configured.get("manual", old.manual), configured.get("wakeWord", old.wake_word),
                           tuple(mirror.effective_settings.get("wakeWord.selection", ())))
-            reconnect = (candidate.manual, candidate.wake_word,
-                         tuple(candidate.wake_word_ids) if candidate.wake_word else ()) != active
+            typed = getattr(self.settings, "uses_config", False)
+            changed_fields = None
+            if typed:
+                trigger_fields = {"manual", "wake_word", "wake_word_ids"}
+                changed_fields = set(session_fields or ())
+                changed_fields.update(field for field in trigger_fields
+                                      if getattr(candidate, field) != getattr(old, field))
+                changed_fields.update(("desired", key)
+                                      for key in old.desired_settings.keys() | candidate.desired_settings.keys()
+                                      if old.desired_settings.get(key, UNSET) != candidate.desired_settings.get(key, UNSET))
+                if changed_fields & trigger_fields:
+                    changed_fields.update(trigger_fields)
+                reconnect = self.settings.profile_requires_reconnect(old, candidate, active, session_fields)
+            else:
+                reconnect = (candidate.manual, candidate.wake_word,
+                             tuple(candidate.wake_word_ids or ()) if candidate.wake_word else ()) != active
             choice = ApplyChoice(choice) if choice is not None else None
             if reconnect and current.activation_id and choice is None:
                 raise SettingsError("activation_choice_required")
@@ -464,7 +573,11 @@ class SettingsUISession:
             if not reconnect:
                 if self.settings.session.is_ready:
                     binding = self.settings.session.binding
-                    await self.settings.apply_session()
+                    if typed:
+                        await self.settings.apply_session(binding, expected_revision=expected_session_revision,
+                                                          fields=changed_fields)
+                    else:
+                        await self.settings.apply_session()
                     self._guard(context.generation)
                     if self.confirm_profile is not None:
                         # Consume-once, same task, no interleaving: the record

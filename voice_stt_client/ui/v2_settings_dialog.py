@@ -11,7 +11,10 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QVBoxLayout, QWidget)
 
 from voice_stt_client.core import protocol_v2 as p
-from voice_stt_client.core.settings_service import NA_KEYS, SERVER_DEFAULT_KEYS, UNSUPPORTED_SESSION
+from voice_stt_client.core.settings_contract import Operation, UNSET
+from voice_stt_client.core.settings_service import (
+    NA_KEYS, SERVER_DEFAULT_KEYS, SESSION_KEYS, UNSUPPORTED_SESSION, profile_value_error, session_preference,
+)
 from voice_stt_client.core.v2_controls import ActiveAction, ControlConfig, DuplicateControlHotkey
 from voice_stt_client.core.settings_ui_service import ApplyChoice
 
@@ -370,8 +373,11 @@ class V2SettingsDialog(QDialog):
 
     @staticmethod
     def _reconnect_pending(view):
-        return (view.profile["manual"], view.profile["wake_word"], tuple(view.profile["wake_word_ids"]) if view.profile["wake_word"] else ()) != (
-            view.connected_triggers.get("manual"), view.connected_triggers.get("wakeWord"), view.connected_wake_ids)
+        if (view.profile["manual"], view.profile["wake_word"]) != (
+                view.connected_triggers.get("manual"), view.connected_triggers.get("wakeWord")):
+            return True
+        return (not view.uses_config and view.profile["wake_word"]
+                and tuple(view.profile["wake_word_ids"] or ()) != view.connected_wake_ids)
 
     def render(self, *, reset=False, reset_scope=None, refresh=False):
         v = self._view
@@ -410,13 +416,19 @@ class V2SettingsDialog(QDialog):
         self.catalog_status.setText("Katalog fehlt / Ladefehler – Auswahl bleibt erhalten." if v.catalog is None else
             ("Katalog veraltet / Ladefehler – neu laden." if v.settings.catalog_stale else
              "Keine Wake Words im Serverkatalog verfügbar." if not v.catalog.entries else
-             "Wake-Auswahl gilt bei nächster Verbindung. Unverfügbare IDs bitte abwählen oder korrigieren."))
+             "Wake-Auswahl wird in einer Wake-fähigen Verbindung übernommen."
+             if v.uses_config else "Wake-Auswahl gilt bei nächster Verbindung. Unverfügbare IDs bitte abwählen oder korrigieren."))
         self.pending_label.setText("Ausstehend: " + (", ".join(LABELS.get(k, k) for k in v.settings.pending) or "keine") +
             ". Rauschunterdrückung und VAD sind hier nur lesbar; wirksame Änderung über Serverdefaults.")
         run_pauses = {"runtimeSuppression.manual": (v.pause.desired_manual, v.pause.confirmed_manual),
                       "runtimeSuppression.wakeWord": (v.pause.desired_wake_word, v.pause.confirmed_wake_word)}
         for scope, table in self._tables.items():
-            keys = [key for key, definition in v.schema.items() if (definition.scope == "session" if scope == "session" else key in SERVER_DEFAULT_KEYS or definition.scope == "server")]
+            schema = self._schema(scope)
+            if v.uses_config:
+                keys = [key for key in (SESSION_KEYS if scope == "session" else SERVER_DEFAULT_KEYS) if key in schema]
+            else:
+                keys = [key for key, definition in schema.items() if (definition.scope == "session"
+                        if scope == "session" else key in SERVER_DEFAULT_KEYS or definition.scope == "server")]
             reset_rows = initial or reset or reset_scope == scope
             drafts = {}
             if self._rows[scope].keys() != set(keys):
@@ -427,8 +439,8 @@ class V2SettingsDialog(QDialog):
                 self._editors[scope] = {}
                 table.setRowCount(len(keys))
             for key, row in self._rows[scope].items():
-                definition = v.schema[key]
-                writable = key in (NA_KEYS if scope == "session" else SERVER_DEFAULT_KEYS)
+                definition = schema[key]
+                writable = self._writable(scope, key, definition)
                 requested = (v.settings.requested if scope == "session" else v.server_requested).get(key)
                 effective = (v.settings.effective if scope == "session" else v.server_effective).get(key)
                 default = v.server_requested.get(key)
@@ -438,7 +450,9 @@ class V2SettingsDialog(QDialog):
                 elif key in run_pauses:
                     requested, effective = run_pauses[key]
                     value = requested
-                initial_value = value if value is not None else definition.default_value
+                code_default = definition.default if v.uses_config else definition.default_value
+                code_default = None if code_default is UNSET else code_default
+                initial_value = value if value is not None else code_default
                 editor = self._editors[scope].get(key)
                 if editor is None:
                     editor = make_editor(definition)
@@ -457,7 +471,7 @@ class V2SettingsDialog(QDialog):
                 if key in UNSUPPORTED_SESSION and scope == "session":
                     hints += " · Nur über Admin-Serverdefault wirksam"
                 values = {0: LABELS.get(key, key), 2: display(requested), 3: display(effective),
-                    4: display(default), 5: display(definition.default_value),
+                    4: display(default), 5: display(code_default),
                     6: POLICY_TEXT.get(str(definition.apply_policy), str(definition.apply_policy)), 7: hints}
                 for column, text in values.items():
                     item = QTableWidgetItem(text)
@@ -466,7 +480,7 @@ class V2SettingsDialog(QDialog):
             table.resizeColumnsToContents()
 
     def _render_catalog(self, view, *, keep_draft=False):
-        selected = set(self.selected_wake_ids()) if keep_draft else set(view.profile["wake_word_ids"])
+        selected = set(self.selected_wake_ids()) if keep_draft else set(view.profile["wake_word_ids"] or ())
         self.wake_list.clear()
         entries = view.catalog.entries if view.catalog else {}
         for key in dict.fromkeys((*entries, *sorted(selected - set(entries)))):
@@ -497,13 +511,25 @@ class V2SettingsDialog(QDialog):
         values = {}
         source = self._view.profile["desired_settings"] if scope == "session" else self._view.server_requested
         for key, editor in self._editors[scope].items():
-            if key not in (NA_KEYS if scope == "session" else SERVER_DEFAULT_KEYS):
+            definition = self._schema(scope)[key]
+            if not self._writable(scope, key, definition):
                 continue
-            value = read_editor(editor, self._view.schema[key])
-            self._view.schema[key].validate(value)
+            if self._view.uses_config and editor_value(editor) == editor.property("loadedValue"):
+                continue
+            value = read_editor(editor, definition)
+            if error := profile_value_error(definition, value):
+                raise ValueError(error)
             if p._thaw(source.get(key)) != value:
                 values[key] = value
         return values
+
+    def _schema(self, scope):
+        return self._view.server_schema if self._view.uses_config and scope == "server" else self._view.schema
+
+    def _writable(self, scope, key, definition):
+        if not self._view.uses_config:
+            return key in (NA_KEYS if scope == "session" else SERVER_DEFAULT_KEYS)
+        return session_preference(definition, key) if scope == "session" else Operation.SET in definition.operations
 
     def apply_server(self):
         if self._view is None or not self._view.admin_verified:
@@ -523,7 +549,9 @@ class V2SettingsDialog(QDialog):
         try:
             profile = p._thaw(self._view.profile)
             profile["manual"], profile["wake_word"] = self.manual.isChecked(), self.wake.isChecked()
-            profile["wake_word_ids"] = self.selected_wake_ids()
+            selected = self.selected_wake_ids()
+            if selected or profile["wake_word_ids"] is not None:
+                profile["wake_word_ids"] = selected
             profile["desired_settings"].update(self._changes("session"))
             profile["controls"] = {key: editor.currentData() if isinstance(editor, QComboBox) else editor.text()
                                    for key, editor in self.controls.items()}
@@ -533,9 +561,11 @@ class V2SettingsDialog(QDialog):
             ControlConfig(**profile["controls"])
             context = self._view.context
             old = self._view.profile
-            reconnect = (profile["manual"], profile["wake_word"], tuple(profile["wake_word_ids"]) if profile["wake_word"] else ()) != (
+            reconnect = (profile["manual"], profile["wake_word"]) != (
                 self._view.connected_triggers.get("manual", old["manual"]),
-                self._view.connected_triggers.get("wakeWord", old["wake_word"]), self._view.connected_wake_ids)
+                self._view.connected_triggers.get("wakeWord", old["wake_word"]))
+            if not self._view.uses_config:
+                reconnect |= profile["wake_word"] and tuple(profile["wake_word_ids"] or ()) != self._view.connected_wake_ids
             choice, drain = None, None
             if reconnect and (context.activation_id or context.drain_ids):
                 decision = ApplyDecisionDialog(context, self)

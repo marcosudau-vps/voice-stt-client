@@ -13,9 +13,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
-WHEEL = "dynamic_settings_widget-2.0.0-py3-none-any.whl"
-SHA256 = "bb3d5588302644dc3458a15d103eed013da1d56f197a24e34031c20d200802f3"
-PYPI = "https://pypi.org/pypi/dynamic-settings-widget/2.0.0/json"
+VERSION = "2.1.0"
+WHEEL = f"dynamic_settings_widget-{VERSION}-py3-none-any.whl"
+SHA256 = "189eeb75ffacae20b4060db9bf7e8c774120c2715a222eb3e46df35ce20ccc4e"
+PYPI = f"https://pypi.org/pypi/dynamic-settings-widget/{VERSION}/json"
 
 
 def public_wheel_url() -> str:
@@ -32,7 +33,7 @@ def public_wheel_url() -> str:
         if (item["filename"] == WHEEL and not item["yanked"]
                 and item["digests"]["sha256"] == SHA256):
             return item["url"]
-    raise LookupError("Public PyPI does not offer the qualified DSW 2.0.0 wheel.")
+    raise LookupError("Public PyPI does not offer the qualified DSW 2.1.0 wheel.")
 
 
 def download(url: str) -> bytes:
@@ -72,14 +73,14 @@ def main() -> int:
         print(f"Verified {WHEEL} SHA-256 {SHA256}")
         return 0
     except HTTPError as error:
-        print(f"DSW 2.0.0 delivery failed with HTTP {error.code}.", file=sys.stderr)
+        print(f"DSW 2.1.0 delivery failed with HTTP {error.code}.", file=sys.stderr)
     except (URLError, OSError, ConnectionError) as error:
         # Never print secret URLs; the kind of failure is enough to act on.
-        print(f"Could not access the selected DSW 2.0.0 wheel ({type(error).__name__}).", file=sys.stderr)
+        print(f"Could not access the selected DSW 2.1.0 wheel ({type(error).__name__}).", file=sys.stderr)
     except LookupError as error:
         print(f"{error}", file=sys.stderr)
     except ValueError:
-        print("The selected DSW 2.0.0 wheel does not match the qualified input.", file=sys.stderr)
+        print("The selected DSW 2.1.0 wheel does not match the qualified input.", file=sys.stderr)
     except subprocess.CalledProcessError:
         print("pip could not install the verified DSW wheel.", file=sys.stderr)
     return 1

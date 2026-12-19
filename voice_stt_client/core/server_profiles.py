@@ -33,11 +33,12 @@ from typing import Any, Mapping, Optional
 import yaml
 
 from . import protocol_v2 as p
-from .settings_service import NA_KEYS, SettingsError
+from .settings_service import NA_KEYS, SettingsError, session_preference, validate_wake_preference
+from .settings_contract import Definition, cross_field_errors
 
 logger = logging.getLogger(__name__)
 
-PROFILE_SCHEMA_VERSION = 1
+PROFILE_SCHEMA_VERSION = 2
 PROFILE_SESSION_KEYS = ("manual", "wake_word", "wake_word_ids", "desired_settings")
 MAX_PROFILE_BYTES = 256 * 1024
 
@@ -108,7 +109,7 @@ def profile_filename(normalized_url: str) -> str:
 
 def default_session() -> dict:
     """Server-default session intent of this client (nothing user-chosen)."""
-    return {"manual": True, "wake_word": False, "wake_word_ids": [], "desired_settings": {}}
+    return {"manual": True, "wake_word": False, "wake_word_ids": None, "desired_settings": {}}
 
 
 def session_part(profile) -> dict:
@@ -118,8 +119,8 @@ def session_part(profile) -> dict:
 
 def _valid_session(data) -> bool:
     return (isinstance(data, Mapping) and type(data.get("manual")) is bool and type(data.get("wake_word")) is bool
-            and isinstance(data.get("wake_word_ids"), list)
-            and all(isinstance(x, str) and x.strip() for x in data["wake_word_ids"])
+            and (data.get("wake_word_ids") is None or isinstance(data["wake_word_ids"], list)
+                 and all(isinstance(x, str) and x.strip() for x in data["wake_word_ids"]))
             and isinstance(data.get("desired_settings"), Mapping)
             and all(isinstance(k, str) for k in data["desired_settings"]))
 
@@ -180,6 +181,7 @@ class ServerProfileStore:
         if stored_url != key or not _valid_session(session):
             logger.warning("Server profile %s does not match its endpoint or format.", path.name)
             return ProfileLoad(key, "invalid", path=path)
+        session.setdefault("wake_word_ids", None)
         server = raw.get("server") if isinstance(raw.get("server"), dict) else {}
         updated = raw.get("updated_at") if isinstance(raw.get("updated_at"), str) else None
         return ProfileLoad(key, "stored", StoredProfile(key, path, p._freeze(deepcopy(session)), updated,
@@ -198,7 +200,8 @@ class ServerProfileStore:
             "session": {
                 "manual": bool(session["manual"]),
                 "wake_word": bool(session["wake_word"]),
-                "wake_word_ids": list(session["wake_word_ids"]),
+                **({"wake_word_ids": list(session["wake_word_ids"])}
+                   if session.get("wake_word_ids") is not None else {}),
                 "desired_settings": p._thaw(deepcopy(dict(session["desired_settings"]))),
             },
         }
@@ -270,37 +273,39 @@ def resolve_session_profile(session: Mapping, schema: Mapping, requested: Mappin
     used = {key: deepcopy(p._thaw(session.get(key, default_session()[key]))) for key in PROFILE_SESSION_KEYS}
     fallbacks: list[ProfileFallback] = []
     desired = dict(used["desired_settings"])
+    typed = any(isinstance(definition, Definition) for definition in schema.values())
+    defaults = requested if typed else {key: p._thaw(value.default_value) for key, value in schema.items()
+                                       if value.scope == "session"}
     for key in list(desired):
         value = desired[key]
         reason = None
-        if key not in NA_KEYS:
-            reason = "not_a_session_preference"
-        elif key not in schema:
+        definition = schema.get(key)
+        if definition is None:
             reason = "unknown_key"
+        elif typed:
+            reason = (definition.validation_error(value) if session_preference(definition, key)
+                      else "not_a_session_preference")
+        elif key not in NA_KEYS:
+            reason = "not_a_session_preference"
         else:
             try:
                 schema[key].validate(value)
             except SettingsError as error:
                 reason = error.code
         if reason:
-            default = p._thaw(schema[key].default_value) if key in schema else None
+            default = defaults.get(key)
             fallbacks.append(ProfileFallback(key, value, default, reason))
             del desired[key]
-    bundle = {key: p._thaw(value.default_value) for key, value in schema.items()
-              if getattr(value, "scope", None) == "session"}
+    bundle = dict(defaults)
     bundle.update(desired)
-    for key in list(bundle):
-        definition = schema.get(key)
-        for other in definition.constraints.get("lessThanKeys", ()) if definition else ():
-            if other in bundle and key in bundle and bundle[key] >= bundle[other]:
-                for member in (key, other):
-                    if member in desired:
-                        default = p._thaw(schema[member].default_value)
-                        fallbacks.append(ProfileFallback(member, desired.pop(member), default, "cross_field_conflict"))
-                        bundle[member] = default
+    for key, other in cross_field_errors(schema, bundle):
+        for member in (key, other):
+            if member in desired:
+                default = defaults.get(member)
+                fallbacks.append(ProfileFallback(member, desired.pop(member), default, "cross_field_conflict"))
+                bundle[member] = default
     used["desired_settings"] = desired
     # Trigger/wake group: falls back as one group.
-    backend = requested.get("wakeWord.inferenceBackend", "auto") if isinstance(requested, Mapping) else "auto"
     trigger_reason = None
     if not (used["manual"] or used["wake_word"]):
         trigger_reason = "invalid_trigger_profile"
@@ -308,9 +313,14 @@ def resolve_session_profile(session: Mapping, schema: Mapping, requested: Mappin
         trigger_reason = "catalog_unavailable" if used["wake_word"] else None
     else:
         try:
-            ids = list(catalog.resolve(used["wake_word_ids"])) if used["wake_word_ids"] else []
-            catalog.validate_selection(ids, backend=backend, required=used["wake_word"])
-            used["wake_word_ids"] = ids
+            if not used["wake_word"] and used["wake_word_ids"]:
+                try:
+                    validate_wake_preference(catalog, used["wake_word_ids"], True, requested)
+                except SettingsError as error:
+                    fallbacks.append(ProfileFallback("wakeWord.selection", used["wake_word_ids"], [], error.code))
+            ids = validate_wake_preference(catalog, used["wake_word_ids"], used["wake_word"], requested)
+            if used["wake_word"] and used["wake_word_ids"] is not None:
+                used["wake_word_ids"] = list(ids)
         except (SettingsError, ValueError) as error:
             trigger_reason = getattr(error, "code", "wake_selection_unavailable")
     if trigger_reason:
@@ -322,7 +332,8 @@ def resolve_session_profile(session: Mapping, schema: Mapping, requested: Mappin
 
 
 def server_default_session(schema: Mapping) -> dict:
-    """The full session set with the server's current defaults (for saving)."""
+    """Persistence starts with no explicit Config wishes."""
     session = default_session()
-    session["desired_settings"] = {key: p._thaw(schema[key].default_value) for key in NA_KEYS if key in schema}
+    if schema and not any(isinstance(definition, Definition) for definition in schema.values()):
+        session["desired_settings"] = {key: p._thaw(schema[key].default_value) for key in NA_KEYS if key in schema}
     return session

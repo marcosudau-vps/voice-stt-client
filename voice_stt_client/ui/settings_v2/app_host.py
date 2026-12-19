@@ -9,6 +9,7 @@ from PySide6.QtCore import QObject, QTimer
 from voice_stt_client.core.settings_integration.host_port import (
     HostCapabilities, LocalApplyOutcome, MicrophoneTestOutcome,
 )
+from voice_stt_client.core.settings_integration.local_config import LocalConfig
 
 MIC_SECONDS = 3
 
@@ -18,6 +19,7 @@ class V2ApplicationHostPort(QObject):
         super().__init__(parent)
         self.app = app
         self.bridge = app.bridge
+        self.local_config = LocalConfig(self)
         self.capabilities = HostCapabilities(diagnostics_status=True)
         self._apply_done = None
         self._diagnostics_done = None

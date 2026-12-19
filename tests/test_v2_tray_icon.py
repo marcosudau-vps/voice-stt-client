@@ -7,7 +7,7 @@ import unittest
 from PySide6.QtCore import QCoreApplication, QEvent, QSize
 from PySide6.QtWidgets import QApplication
 
-from tests.test_v2_main_window import demo_runtime
+from tests.test_v2_main_window import demo_runtime as overview_runtime
 from voice_stt_client.core.activation_mirror import InputView, MirrorState
 from voice_stt_client.core.event_models import EventConnectionState, FeedbackSource, FeedbackState
 from voice_stt_client.core.feedback_mapping import FeedbackRule
@@ -17,6 +17,10 @@ from voice_stt_client.core.v2_feedback import project_feedback
 from voice_stt_client.ui.feedback import V2FeedbackOutput
 from voice_stt_client.ui.presentation import IndicatorColor
 from voice_stt_client.ui.tray import TrayController, create_status_icon
+
+
+def demo_runtime(*args, wake=False, **kwargs):
+    return overview_runtime(*args, wake=wake, **kwargs)
 
 
 def make_tray(*, dynamic=True, **actions):
@@ -212,12 +216,28 @@ class TestV2TrayIcon(unittest.TestCase):
         self.feed(current, 2)
         self.assert_look(IndicatorColor.DARK_GREEN)
 
-    def test_trigger_combinations_keep_original_idle_circle_and_disabled_actions(self):
-        for revision, (manual, wake) in enumerate(((True, True), (True, False), (False, True), (False, False)), 1):
-            with self.subTest(manual=manual, wake=wake):
-                self.feed(demo_runtime(manual=manual, wake=wake), revision)
-                self.assert_look(IndicatorColor.DARK_GREEN)
+    def test_idle_icon_tracks_confirmed_wake_without_a_dictation(self):
+        combinations = ((True, False, False), (True, True, False), (True, True, True),
+                        (False, True, False), (False, False, False))
+        for revision, (manual, wake, paused) in enumerate(combinations, 1):
+            with self.subTest(manual=manual, wake=wake, paused=paused):
+                self.feed(demo_runtime(manual=manual, wake=wake, paused=paused), revision)
+                expected = IndicatorColor.DARK_BLUE if wake and not paused else IndicatorColor.DARK_GREEN
+                self.assert_look(expected)
+                self.assertEqual(center(self.tray.tray.icon()).name(), expected.value)
                 self.assertEqual(self.tray.toggle_action.isEnabled(), manual)
+
+    def test_wake_idle_recovery_keeps_blue_and_one_recovery_cue(self):
+        prior = demo_runtime(wake=True)
+        self.feed(prior, 1)
+        self.assert_look(IndicatorColor.DARK_BLUE)
+        self.feed(disconnected(prior), 2)
+        self.assert_look(IndicatorColor.YELLOW, "pulse_slow")
+        current = demo_runtime(generation=2, session="new-wake", wake=True)
+        self.feed(current, 1)
+        self.assert_look(IndicatorColor.DARK_BLUE, "blink_triple")
+        self.feed(replace(current, mirror=replace(current.mirror, audio_available=False)), 2)
+        self.assert_look(IndicatorColor.YELLOW)
 
     def test_mute_interrupts_blink_and_unmute_does_not_repeat_it(self):
         current, _ = self.recover()

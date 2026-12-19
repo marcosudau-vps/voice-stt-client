@@ -19,6 +19,8 @@ from types import MappingProxyType
 from typing import Any
 from uuid import UUID, uuid4
 
+from .settings_contract import Operation
+
 
 PROTOCOL_VERSION = 2
 
@@ -252,6 +254,26 @@ class CommandAck(WireMessage):
 
 
 @dataclass(frozen=True)
+class ConfigReply(WireMessage):
+    sessionId: str
+    commandId: str
+    operation: str | None
+    target: str | None
+    status: int
+    settingsRevision: int | None
+
+
+@dataclass(frozen=True)
+class AdminReply(WireMessage):
+    sessionId: str
+    commandId: str
+    operation: str
+    authenticated: bool
+    timeout_minutes: int | None
+    expires_at: datetime | None
+
+
+@dataclass(frozen=True)
 class Event(WireMessage):
     sessionId: str
     eventId: str
@@ -322,10 +344,12 @@ def parse_client_message(data: Mapping[str, Any]) -> Hello | Command:
         requested = _field(data, "requestedSession", "object")
         trigger = _field(requested, "trigger", "object")
         _mask(trigger)
-        ids = _field(requested, "wakeWordIds", "strings")
+        ids = _field(requested, "wakeWordIds", "strings") if "wakeWordIds" in requested else None
+        if "settings" in requested:
+            _field(requested, "settings", "object")
         if not (trigger["manual"] or trigger["wakeWord"]):
             raise ProtocolError("activation_trigger_required")
-        if bool(ids) != trigger["wakeWord"]:
+        if ids is not None and bool(ids) != trigger["wakeWord"]:
             raise ProtocolError("wake_word_selection_required_or_not_allowed")
         _mask(_field(data, "runtimeSuppression", "object"))
         return Hello(message_type, _freeze(data), run_id)
@@ -354,14 +378,18 @@ def parse_client_message(data: Mapping[str, Any]) -> Hello | Command:
 
 
 def build_hello(*, clientVersion: str, clientCommit: str, clientRunId: str,
-                manual: bool, wakeWord: bool, wakeWordIds: list[str],
-                suppressManual: bool, suppressWakeWord: bool) -> Hello:
+                manual: bool, wakeWord: bool, wakeWordIds: list[str] | None = None,
+                suppressManual: bool, suppressWakeWord: bool, settings=None) -> Hello:
+    requested = {"trigger": {"manual": manual, "wakeWord": wakeWord}}
+    if wakeWordIds is not None:
+        requested["wakeWordIds"] = wakeWordIds
+    if settings:
+        requested["settings"] = settings
     return parse_client_message({
         "type": "hello", "supportedProtocolVersions": [PROTOCOL_VERSION],
         "clientVersion": clientVersion, "clientCommit": clientCommit,
         "clientRunId": clientRunId,
-        "requestedSession": {"trigger": {"manual": manual, "wakeWord": wakeWord},
-                             "wakeWordIds": wakeWordIds},
+        "requestedSession": requested,
         "runtimeSuppression": {"manual": suppressManual, "wakeWord": suppressWakeWord},
     })
 
@@ -605,6 +633,39 @@ def decode_server_message(frame: str | Mapping[str, Any]) -> WireMessage | None:
             raise ProtocolError("refusal cannot identify an admitted session")
         _errors(data, required=event_type == "session.rejected")
         return HandshakeRejected(event_type, _freeze(data))
+    if event_type == "config.response":
+        _version(data)
+        operation = _enum(data, "operation", Operation, nullable=True)
+        target = _enum(data, "target", ("server", "session"), nullable=True)
+        status = _field(data, "status", "int", minimum=200)
+        success = _field(data, "success", "bool")
+        body = data.get("body")
+        if ("body" not in data or status > 599 or success != (
+                status < 300 and not (isinstance(body, Mapping) and body.get("success") is False))
+                or status < 300 and (operation is None or target is None)):
+            raise ProtocolError("invalid config.response")
+        revision = _field(data, "settingsRevision", "int") if "settingsRevision" in data else None
+        return ConfigReply(event_type, _freeze(data), _field(data, "sessionId", "uuid"),
+                           _field(data, "commandId", "uuid"), operation, target, status, revision)
+    if event_type == "admin.auth.result":
+        _version(data)
+        operation = _enum(data, "operation", ("authenticate", "logout"))
+        active = _field(data, "authenticated", "bool")
+        timeout = _field(data, "timeoutMinutes", "int", nullable=True, minimum=1)
+        expires = _field(data, "expiresAt", "str", nullable=True)
+        _errors(data)
+        try:
+            expiry = datetime.fromisoformat(expires) if expires is not None else None
+        except ValueError:
+            raise ProtocolError("invalid admin expiry") from None
+        if ((timeout is None) != (expiry is None) or expiry is not None and expiry.utcoffset() is None
+                or not active and expiry is not None or operation == "logout" and active and not data.get("errors")):
+            raise ProtocolError("inconsistent admin grant")
+        # Retain only the documented fields. No key is part of this response.
+        return AdminReply(event_type, _freeze({key: data[key] for key in (
+            "type", "protocolVersion", "sessionId", "commandId", "operation",
+            "authenticated", "timeoutMinutes", "expiresAt", "errors") if key in data}),
+            _field(data, "sessionId", "uuid"), _field(data, "commandId", "uuid"), operation, active, timeout, expiry)
     if event_type == "command.ack":
         _version(data)
         result = AckResult(_enum(data, "result", AckResult))

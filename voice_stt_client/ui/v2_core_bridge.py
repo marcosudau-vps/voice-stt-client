@@ -206,6 +206,11 @@ class V2CoreBridge(CoreBridge):
         return self._submit_call('switch_server', lambda runtime: runtime.switch_server(
             base_url, route, context=context, choice=choice, drain_choice=drain_choice), done=done)
 
+    def unsaved_desired_setting(self, name):
+        """The core's (wished, stored) pair for a wish that only lives in memory."""
+        _, runtime = self._get_target()
+        return None if runtime is None else runtime.unsaved_desired_setting(name)
+
     def reconnect_server(self, *, done=None):
         return self._submit_call('reconnect_server', lambda runtime: runtime.reconnect_server(), done=done)
 

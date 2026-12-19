@@ -59,11 +59,14 @@ SERVERWIDE = ("Diese Änderung gilt serverweit für alle Sitzungen und Clients d
 
 
 def option_label(item) -> str:
-    return f"{ENGINE_LABELS.get(item.engine, item.engine)} · {item.id}"
+    label = f"{ENGINE_LABELS.get(item.engine, item.engine)} · {item.id}"
+    if item.switch_requires_license_check:
+        label += " (Lizenzprüfung beim Wechsel)"
+    return label
 
 
 def _reason(item) -> str:
-    if item.available:
+    if item.selectable:
         return ""
     if not item.eligible:
         return "Nicht freigegeben (Lizenz/Katalog)" + (f": {item.problems[0]}" if item.problems else "")
@@ -84,7 +87,8 @@ class ModelFacetMixin:
     def _take_models(self, view, emit: bool) -> None:
         models = self._models_of(view)
         snapshot = models.snapshot if models is not None else None
-        signature = tuple((item.value, item.available) for item in snapshot.catalog) if snapshot else None
+        signature = tuple((item.value, item.available, item.switch_requires_license_check)
+                          for item in snapshot.catalog) if snapshot else None
         if signature != self._catalog_signature:
             self._catalog_signature = signature
             if emit:
@@ -198,7 +202,7 @@ class ModelFacetMixin:
         snapshot = models.snapshot if models is not None else None
         if snapshot is None:
             return []
-        options = [Option(item.value, option_label(item), item.validation_state, available=item.available,
+        options = [Option(item.value, option_label(item), item.validation_state, available=item.selectable,
                           unavailable_reason=_reason(item)) for item in snapshot.catalog]
         listed = {option.value for option in options}
         selection = selection_of(snapshot)

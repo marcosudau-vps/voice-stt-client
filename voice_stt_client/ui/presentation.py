@@ -80,6 +80,8 @@ def presentation_for_v2_snapshot(snapshot: FeedbackSnapshot, *, now: float) -> T
         color, text = IndicatorColor.YELLOW, 'Mikrofon nicht verfügbar'
     elif phase == p.InputPhase.IDLE and snapshot.manual_suppressed and snapshot.wake_suppressed:
         color, text = IndicatorColor.GRAY, 'Trigger pausiert'
+    elif phase == p.InputPhase.IDLE and snapshot.wake_available:
+        color = IndicatorColor.DARK_BLUE
     notes = {
         'resync': 'Zustand wird synchronisiert', 'incomplete': 'Ergebnis unvollständig',
         'device_off': 'Mikrofon nicht verfügbar', 'log_unavailable': 'Diagnoselog eingeschränkt',

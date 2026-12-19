@@ -173,7 +173,7 @@ class SettingsLease(QObject):
             if context.generation < generation or (context.generation == generation
                     and session_id != context.session_id):
                 reply = SimpleNamespace(epoch=epoch, request_id=request_id, operation=operation,
-                                        view=None, error="connection_changed")
+                                        view=None, error="connection_changed", core_error=reply.error)
         if reply.view is not None:
             with self._view_lock:
                 self._view = reply.view

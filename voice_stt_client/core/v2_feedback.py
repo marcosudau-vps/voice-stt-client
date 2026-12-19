@@ -42,6 +42,7 @@ class FeedbackSnapshot:
     watchdog: Deadline | None = None
     event_seq: int = 0
     terminal_app_ready: bool = True
+    wake_available: bool = False
 
     def remaining_ms(self, now: float) -> int | None:
         deadline = self.watchdog or self.deadline
@@ -89,6 +90,7 @@ def project_feedback(view: MirrorView, revision: int, *, log_state: EventConnect
         active.watchdog if active and view.input.phase == p.InputPhase.SEGMENT_ACTIVE
         and active.status not in ("completed", "cancelled", "failed") else None,
         view.last_event_seq,
+        wake_available=bool(view.trigger.get("effective", {}).get("wakeWord")),
     )
 
 

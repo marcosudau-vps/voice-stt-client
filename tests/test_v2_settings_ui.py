@@ -66,7 +66,7 @@ async def runtime(*, profile=None, http=None, persist=None, wait_timeout=.1):
     mirror = V2MirrorConnection(session)
     profile = profile or V2Profile(desired_settings={KEY: 4000})
     socket.state["trigger"]["configured"] = dict(manual=profile.manual, wakeWord=profile.wake_word)
-    socket.state["effectiveSettings"]["wakeWord.selection"] = list(profile.wake_word_ids)
+    socket.state["effectiveSettings"]["wakeWord.selection"] = list(profile.wake_word_ids or ())
     settings = SettingsService(session, profile, http=http)
     controls = V2ControlService(session, mirror, audio_ready=lambda: True)
     session.bootstrap = settings.bootstrap

@@ -30,6 +30,8 @@ from .overview_projection import ClientOverviewInputs, project_overview
 from .settings_v2 import V2ApplicationHostPort, create_settings_page
 from .v2_core_bridge import V2CoreBridge
 from .v2_overlay import V2Overlay
+from .quit_guard import confirm_quit
+from .settings_v2.apply_status import LANGUAGE_KEY
 from voice_stt_client.core.feedback_sound_editing import mapping_led_changed
 
 
@@ -46,6 +48,7 @@ class V2DesktopApplication(DesktopApplication):
         self._overlay_write = {}
         self._server_commands_completed = self._overlay_write_at = 0
         self._quit_after_overlay_save = False
+        self._asking_to_quit = False
         self._overview_view = self._overview_feedback = None
         self._overview_client = ClientOverviewInputs(identity=build_identity(
             __version__, __commit__, BUILD_IDENTITY.get('buildTime'), PROTOCOL_VERSION))
@@ -376,6 +379,7 @@ class V2DesktopApplication(DesktopApplication):
             details={'policies': sorted(policy.value for policy in policies)},
             correlation_id=correlation_id)
         self._pending_config = deepcopy(candidate)
+        vars(self._pending_config).pop("_settings_transaction", None)
         self._pending_old_config = deepcopy(self.config)
         if not self.bridge.apply_runtime_config(
                 candidate, settings_correlation_id=correlation_id, done=self._complete_settings_apply):
@@ -481,13 +485,27 @@ class V2DesktopApplication(DesktopApplication):
         return restarted
 
     def request_quit(self):
-        if self.settings_page.request_close():
+        if self._asking_to_quit:
+            return                              # the question is already open
+        self._asking_to_quit = True
+        try:
+            confirmed = confirm_quit(self.main_window if self.main_window.isVisible() else None,
+                                     lambda: self.bridge.unsaved_desired_setting(LANGUAGE_KEY))
+        finally:
+            self._asking_to_quit = False
+        if confirmed and self.settings_page.request_close():
+            # The main window hides instead of closing. Qt aborts quit() for such
+            # a window whenever another visible window comes after it.
+            self.main_window.hide(force=True)
             self._quit_after_overlay_save = True
             self._flush_overlay_edits()
 
     def shutdown(self):
         if self._shutting_down:
             return
+        # Quitting is under way: a flush that calls quit() again would re-enter
+        # this method through aboutToQuit until the stack is exhausted.
+        self._quit_after_overlay_save = False
         self._flush_overlay_edits()
         self._shutting_down = True
         self._observe.system('client.app.stopping', details={'started': bool(self._started)})

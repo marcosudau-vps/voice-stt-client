@@ -23,18 +23,26 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping, Optional
 
-from dynamic_settings_widget import UNSET, AdapterDescription, ChoicesChanged, KeyMeta, MetadataChanged, Option, WriteResult, WriteStatus
+from dynamic_settings_widget import (
+    UNSET, ActionResult, AdapterDescription, ChoicesChanged, KeyMeta, MetadataChanged, Option, WriteRequest,
+    WriteResult, WriteStatus,
+)
 
+from voice_stt_client.core.settings_contract import Definition, Facet, Operation, valid_revision
 from voice_stt_client.core.settings_integration.outcomes import message
 from voice_stt_client.core.settings_integration.values import thaw
+from voice_stt_client.core.settings_ui_service import ApplyChoice
 from voice_stt_client.core.settings_service import (
-    NA_KEYS, SESSION_KEYS, SUPPRESSION_KEYS, UNSUPPORTED_SESSION, SettingsError,
+    NA_KEYS, SESSION_KEYS, SUPPRESSION_KEYS, SettingsError,
+    profile_reconnect_required, profile_value_error, session_preference, validate_wake_preference,
 )
 from voice_stt_client.core.v2_controls import ActiveAction, ControlConfig, DuplicateControlHotkey
+from voice_stt_client.core.v2_profile import V2Profile
 from voice_stt_client.ui.v2_settings_dialog import HOTKEY_LABELS
 
-from .base import PageAdapter, rejected, status_of
-from .server_values import describe_value, key_meta, less_than_conflict, to_page, to_protocol
+from .base import EXTENDED, PageAdapter, chain, confirmed_write, rejected, status_of
+from .config_actions import action_outcome, config_operations, operation_meta, remote_action
+from .server_values import READ_ONLY, code_default, describe_value, key_meta, less_than_conflict, schema_datatype, to_page, to_protocol
 
 CONTROL_PREFIX, SESSION_PREFIX = "control.", "session."
 FLAGS = {"profile.manual": ("manual", "manual"), "profile.wake_word": ("wake_word", "wakeWord")}
@@ -44,7 +52,7 @@ PROFILE_SOURCE_TEXT = {
     "stored": "gespeichertes Serverprofil",
     "server_default": "Serverstandard (noch kein Profil gespeichert)",
     "override": "temporärer Override (nur diese Laufzeit)",
-    "user": "ausdrückliche Benutzeränderung (gespeichert)",
+    "user": "ausdrückliche Benutzeränderung (Bestätigung ausstehend)",
 }
 
 
@@ -81,17 +89,42 @@ def control_page_value(field: str, value: Any) -> Any:
 
 def wake_options(view) -> list[Option]:
     entries = view.catalog.entries if view is not None and view.catalog is not None else {}
-    selected = list(view.profile["wake_word_ids"]) if view is not None else []
+    selected = list(view.profile["wake_word_ids"] or ()) if view is not None else []
     options = []
     for key in dict.fromkeys((*entries, *selected)):
         entry = entries.get(key)
         if entry is None:
             options.append(Option(key, key, available=False, unavailable_reason="ID fehlt im Serverkatalog"))
             continue
-        available = bool(entry["available"])
+        backend = view.server_requested.get("wakeWord.inferenceBackend", "auto")
+        allowed = entry["backends"].values() if backend == "auto" else (entry["backends"].get(backend, {}),)
+        available = (bool(entry["available"]) and any(item.get("available") for item in allowed)
+                     and key not in view.server_requested.get("wakeWord.globalDisabledIds", ()))
         options.append(Option(key, str(entry["displayName"]), available=available,
                               unavailable_reason="" if available else str(entry.get("unavailableReason") or "nicht verfügbar")))
     return options
+
+
+def _session_keys(view):
+    if not getattr(view, "uses_config", False):
+        return SESSION_KEYS
+    return tuple(dict.fromkeys((*SUPPRESSION_KEYS, *(key for key, definition in view.schema.items()
+                if definition.declared_scope == "session" and definition.read_auth == "session"
+                and not definition.secret))))
+
+
+def _profile_writable(view, key):
+    definition = view.schema.get(key)
+    if isinstance(definition, Definition) and (definition.type in READ_ONLY or definition.read_auth != "session"
+                                               or definition.secret):
+        return False
+    if key == SELECTION:
+        if definition is None or not getattr(view, "uses_config", False):
+            return definition is not None
+        if definition.address.context.facet == Facet.SESSION:
+            return definition.write_auth == "session" and Operation.SET in definition.operations
+        return definition.declared_auth == "session" and definition.writable and definition.has_server_default
+    return session_preference(definition, key)
 
 
 class ProfileAdapter(PageAdapter):
@@ -104,6 +137,8 @@ class ProfileAdapter(PageAdapter):
         self.expected = dict(expected)          # session key -> page datatype
         self.decide = decide
         self.hotkey_suggestion = hotkey_suggestion
+        # GUI thread, before every send: (view, profile, reconnecting keys) -> record or None.
+        self.on_apply_sending: Optional[Callable] = None
         self._view = None
         self._schema_id = None
         self._catalog_revision = None
@@ -112,21 +147,26 @@ class ProfileAdapter(PageAdapter):
     def take_view(self, view, *, emit: bool = True) -> None:
         with self.lock:
             self._view = view
-        schema_id = (view.origin, tuple(sorted(view.schema)), tuple(view.server_requested.items()))
+        schema_id = (view.origin, view.schema, view.server_effective, view.settings.session_id,
+                     getattr(view, "config_undo_keys", ()))
         if schema_id != self._schema_id:
             self._schema_id = schema_id
             if emit:
                 self.emit(MetadataChanged())
-        revision = view.settings.catalog_revision
+        revision = (view.settings.catalog_revision, view.settings.catalog_stale, tuple(wake_options(view)))
         if revision != self._catalog_revision:
             self._catalog_revision = revision
             if emit:
                 self.emit(ChoicesChanged("wakewords"))
-        self.publish(self._reports(view), emit=emit)
+        self.publish(self._reports(view), emit=emit, complete=True)
 
     def context_changed(self) -> None:
         with self.lock:
             self._view = None
+        # DSW clears its choices at the context boundary, even when the next
+        # lease opens on the same connection and catalog revision.
+        self._catalog_revision = None
+        self.publish((), complete=True)
 
     def view(self):
         with self.lock:
@@ -148,7 +188,7 @@ class ProfileAdapter(PageAdapter):
             else:
                 reports.append(self.make_report(key, requested=wish, effective_from="ab der nächsten betriebsbereiten Verbindung",
                                                 message_text="Keine betriebsbereite Verbindung – Wirksamkeit unbestätigt."))
-        for key in SESSION_KEYS:
+        for key in _session_keys(v):
             reports.append(self._session_report(v, key))
         unresolved = list(v.profile["unresolved"])
         reports.append(self.make_report(REPAIR_KEY, effective=False,
@@ -160,46 +200,70 @@ class ProfileAdapter(PageAdapter):
     def _session_report(self, v, key: str):
         report_key = SESSION_PREFIX + key
         definition = v.schema.get(key)
-        if definition is None:
-            return self.make_report(report_key, available=False, message_text=message("unsupported_key"))
         settings = v.settings
+        state = getattr(settings, "states", {}).get(key)
         connected = settings.session_id is not None
         if key in SUPPRESSION_KEYS:
             desired = v.pause.desired_manual if key.endswith("manual") else v.pause.desired_wake_word
             confirmed = v.pause.confirmed_manual if key.endswith("manual") else v.pause.confirmed_wake_word
             return self.make_report(report_key, effective=confirmed if confirmed is not None else UNSET, requested=desired,
                                     message_text=message("read_only_runtime_authority"))
+        if definition is None:
+            return self.make_report(report_key, available=False, message_text=message("unsupported_key"))
         if key == SELECTION:
-            wish = list(v.profile["wake_word_ids"])
-            effective = list(v.connected_wake_ids) if v.connected_ready else UNSET
-            pending = effective is UNSET or effective != wish
+            typed = getattr(v, "uses_config", False)
+            ids = v.profile["wake_word_ids"]
+            confirmed = settings.effective.get(key, UNSET) if typed else (
+                list(v.connected_wake_ids) if v.connected_ready else UNSET)
+            effective = thaw(confirmed) if confirmed is not UNSET else UNSET
+            wish = (thaw(settings.requested.get(key, UNSET)) if typed and ids is None else list(ids or ()))
+            pending = (v.profile["wake_word"] and (effective is UNSET or effective != wish))
             return self.make_report(report_key, requested=wish, effective=effective,
-                                    effective_from="ab der nächsten Verbindung" if pending else "",
-                                    message_text=("Gespeicherte Auswahl gilt ab der nächsten Verbindung."
-                                                  if pending else ""))
+                                    default=thaw(v.server_effective.get(key, UNSET)),
+                                    effective_from=_effect(definition) if pending else "",
+                                    message_text=state.application_status if typed and state else "",
+                                    authority=(v.origin, v.context.generation, getattr(self.lease, "revision", None),
+                                               settings.session_id, settings.session_revision, wish)
+                                    if typed else UNSET, state=state,
+                                    requested_source="profile" if ids is not None else None,
+                                    application_status="pending" if pending and wish is not UNSET else None)
         try:
-            requested_server = to_page(definition, settings.requested.get(key)) if key in settings.requested else UNSET
-            effective = to_page(definition, settings.effective.get(key)) if connected and key in settings.effective else UNSET
-            server_default = to_page(definition, v.server_requested.get(key)) if key in v.server_requested else UNSET
-            schema_default = to_page(definition, definition.default_value)
+            datatype = self.expected.get(key)
+            requested_server = to_page(definition, state.requested if state else settings.requested.get(key, UNSET),
+                                       datatype=datatype)
+            effective = to_page(definition, state.effective if state else settings.effective.get(key, UNSET),
+                                datatype=datatype) if connected else UNSET
+            defaults = v.server_effective if getattr(v, "uses_config", False) else v.server_requested
+            server_default = to_page(definition, defaults.get(key, UNSET), datatype=datatype)
+            schema_default = to_page(definition, code_default(definition), datatype=datatype)
             desired = v.profile["desired_settings"]
-            wish = to_page(definition, desired[key]) if key in desired else UNSET
+            wish = to_page(definition, desired.get(key, UNSET), datatype=datatype)
         except ValueError:
             return self.make_report(report_key, available=False, message_text="Wert nicht exakt darstellbar.")
         requested = wish if wish is not UNSET else requested_server
-        if key in UNSUPPORTED_SESSION:
+        writable = session_preference(definition, key)
+        if not writable:
             requested = requested_server
         parts = [f"Bestätigt angefordert: {describe_value(requested_server)}",
                  f"Serverdefault: {describe_value(server_default)}",
                  f"Schema-Startwert: {describe_value(schema_default)}"]
-        if key in UNSUPPORTED_SESSION:
+        if not writable and key not in SUPPRESSION_KEYS:
             parts.append(message("not_individually_startable"))
         if not connected:
             parts.append("Nicht verbunden – Wirksamkeit unbestätigt.")
+        if state is not None:
+            parts.append(state.application_status)
         return self.make_report(report_key, effective=effective, requested=requested,
+                                available=requested is not UNSET or effective is not UNSET,
                                 default=server_default if server_default is not UNSET else schema_default,
                                 effective_from=_effect(definition) if effective is UNSET or effective != requested else "",
-                                message_text=" · ".join(parts))
+                                message_text=" · ".join(parts),
+                                authority=(v.origin, v.context.generation, getattr(self.lease, "revision", None),
+                                           settings.session_id, settings.session_revision, requested)
+                                if getattr(v, "uses_config", False) else UNSET,
+                                state=state, requested_source="profile" if writable and wish is not UNSET else None,
+                                application_status="pending" if writable and wish is not UNSET and key in settings.pending
+                                else None)
 
     def _status_reports(self, v) -> list:
         reconnect = _reconnect_pending(v)
@@ -235,27 +299,58 @@ class ProfileAdapter(PageAdapter):
             keys[key] = KeyMeta("string", writable=False)
         if v is None:
             return AdapterDescription(keys=keys, complete=False)
-        for key in SESSION_KEYS:
+        for key in _session_keys(v):
             definition = v.schema.get(key)
             if definition is None:
+                if key in SUPPRESSION_KEYS:
+                    keys[SESSION_PREFIX + key] = KeyMeta("bool", writable=False)
                 continue
-            writable = key in NA_KEYS or key == SELECTION
+            writable = _profile_writable(v, key)
             default = UNSET
             try:
-                if key in v.server_requested:
-                    default = to_page(definition, v.server_requested[key])
+                defaults = v.server_effective if getattr(v, "uses_config", False) else v.server_requested
+                default = to_page(definition, defaults.get(key, UNSET), datatype=self.expected.get(key))
             except ValueError:
                 default = UNSET
             extra = ""
-            if key in UNSUPPORTED_SESSION:
+            if not writable and key not in SUPPRESSION_KEYS and (
+                    not isinstance(definition, Definition) or definition.type not in READ_ONLY):
                 extra = message("not_individually_startable")
             elif key in SUPPRESSION_KEYS:
                 extra = message("read_only_runtime_authority")
-            meta = key_meta(definition, self.expected[key], writable=writable, default=default,
-                            choices_list="wakewords" if key == SELECTION else None, extra=extra)
+            meta = key_meta(definition, self.expected.get(key, schema_datatype(definition)), writable=writable, default=default,
+                            choices_list="wakewords" if key == SELECTION else None, extra=extra,
+                            operations=self._operations(v, key, definition, writable))
             if meta is not None:
                 keys[SESSION_PREFIX + key] = meta
         return AdapterDescription(keys=keys, complete=True)
+
+    def _operations(self, view, key, definition, writable):
+        if not EXTENDED or not isinstance(definition, Definition) or key in SUPPRESSION_KEYS:
+            return {}
+        ready = view.settings.session_id is not None and valid_revision(view.settings.session_revision)
+        ops = {}
+        if ready and definition.address.context.facet == Facet.SESSION:
+            ops.update(config_operations(definition, context_ready=definition.write_auth == "session",
+                                        undo=key in getattr(view, "config_undo_keys", ())))
+        if ready and writable:
+            ops.update(set_profile=operation_meta("binding_profile", value=True),
+                       reset_profile=operation_meta("binding_profile"))
+        return ops
+
+    @staticmethod
+    def config_key(key):
+        return SESSION_PREFIX + key
+
+    def config_binding(self, view, bound_key):
+        if not isinstance(bound_key, str) or not bound_key.startswith(SESSION_PREFIX):
+            raise KeyError
+        key = bound_key[len(SESSION_PREFIX):]
+        if key not in _session_keys(view) or key in SUPPRESSION_KEYS:
+            raise KeyError
+        definition = view.schema[key]
+        operations = self._operations(view, key, definition, _profile_writable(view, key))
+        return definition, operations, view.settings.session_revision
 
     def choices(self, list_name):
         if list_name != "wakewords":
@@ -267,14 +362,14 @@ class ProfileAdapter(PageAdapter):
         if v is None:
             return rejected(changes, message("lease_unavailable"), WriteStatus.FAILED)
         known = {CONTROL_PREFIX + f for f in CONTROL_FIELDS} | set(FLAGS) | {REPAIR_KEY} | {
-            SESSION_PREFIX + k for k in SESSION_KEYS}
+            SESSION_PREFIX + k for k in _session_keys(v)}
         if any(c.key not in known for c in changes):
             return rejected(changes, message("unsupported_key"))
         for change in changes:
             key = change.key[len(SESSION_PREFIX):] if change.key.startswith(SESSION_PREFIX) else None
             if key in SUPPRESSION_KEYS:
                 return rejected(changes, message("read_only_runtime_authority"))
-            if key in UNSUPPORTED_SESSION:
+            if key is not None and not _profile_writable(v, key):
                 return rejected(changes, message("not_individually_startable"))
         conflicts = self.check_revisions(changes)
         if conflicts:
@@ -290,6 +385,74 @@ class ProfileAdapter(PageAdapter):
         lease_revision = self.lease.revision
         return self.submit("profile.apply", keys, lambda completion: self._start_apply(
             completion, profile, repairs, tuple(changes), v, lease_revision))
+
+    def invoke(self, action, params):
+        if action == "config":
+            return remote_action(self, Facet.SESSION, params)
+        if action == "binding_config" and EXTENDED:
+            return remote_action(self, Facet.SESSION, params, binding=True)
+        if action == "binding_profile" and EXTENDED:
+            return self._invoke_profile(params, binding=True)
+        if action not in ("set_profile", "reset_profile"):
+            return super().invoke(action, params)
+        return self._invoke_profile(dict(params, operation=action)) if isinstance(params, Mapping) and (
+            "operation" not in params) else ActionResult(False, message("invalid_config_request"))
+
+    def _invoke_profile(self, params, *, binding=False):
+        v = self.view()
+        if v is None or not getattr(v, "uses_config", False):
+            return ActionResult(False, message("config_feature_unavailable"))
+        if not isinstance(params, Mapping):
+            return action_outcome("invalid_config_request", WriteStatus.REJECTED)
+        action = params.get("operation")
+        if action not in ("set_profile", "reset_profile"):
+            return action_outcome("unsupported_operation", WriteStatus.REJECTED)
+        reset = action == "reset_profile"
+        required = {"key", "base_revision", "operation"}
+        if not reset:
+            required.add("value")
+        if not isinstance(params, Mapping) or params.keys() != required or not isinstance(params["key"], str):
+            return ActionResult(False, message("invalid_config_request"))
+        revision = params["base_revision"]
+        key = params["key"]
+        if binding:
+            try:
+                definition, capabilities, authority_revision = self.config_binding(v, key)
+            except KeyError:
+                return action_outcome("unsupported_key", WriteStatus.REJECTED)
+            if action not in capabilities:
+                return action_outcome("unsupported_operation", WriteStatus.REJECTED)
+            if not valid_revision(revision) or revision != self.revision(key) or not valid_revision(authority_revision):
+                return action_outcome("stale_revision", WriteStatus.CONFLICT)
+            key = key[len(SESSION_PREFIX):]
+        elif not valid_revision(revision) or revision != v.settings.session_revision:
+            return ActionResult(False, message("settings_revision_conflict"))
+        definition = v.schema.get(key)
+        if not _profile_writable(v, key):
+            return ActionResult(False, message("unsupported_key"))
+        profile = thaw(v.profile)
+        value = params.get("value", UNSET)
+        if binding and not reset:
+            try:
+                value = to_protocol(definition, value, datatype=self.expected.get(key))
+            except ValueError:
+                return action_outcome("invalid_value", WriteStatus.REJECTED)
+        if not reset and not definition.accepts(value):
+            return ActionResult(False, message("invalid_type"))
+        if key == SELECTION:
+            profile["wake_word_ids"] = None if reset else list(value)
+        elif reset:
+            profile["desired_settings"].pop(key, None)
+        else:
+            profile["desired_settings"][key] = thaw(value)
+        bound = SESSION_PREFIX + key
+        lease_revision = self.lease.revision
+        pending = self.submit(f"profile.{action}", (bound,), lambda completion: self._start_apply(
+            completion, profile, (), (WriteRequest(bound, value, revision if binding else self.revision(bound)),),
+            v, lease_revision))
+        return chain(pending, lambda items: ActionResult(items[0].status in (WriteStatus.APPLIED, WriteStatus.PENDING),
+                     items[0].message, {"status": items[0].status, "key": key},
+                     **({"status": items[0].status, "details": items[0].details} if EXTENDED else {})))
 
     def candidate(self, v, values: Mapping[str, Any]):
         """(profile dict, repair fields) or _Rejected -- the shared candidate."""
@@ -315,17 +478,14 @@ class ProfileAdapter(PageAdapter):
                     profile["wake_word_ids"] = list(value)
                     continue
                 try:
-                    wire = to_protocol(definition, value)
-                    definition.validate(wire)
+                    wire = to_protocol(definition, value, datatype=self.expected.get(setting))
+                    if error := profile_value_error(definition, wire):
+                        raise _Rejected(message(error))
                 except ValueError:
                     raise _Rejected(message("invalid_seconds")) from None
-                except SettingsError as error:
-                    raise _Rejected(message(error.code)) from None
                 profile["desired_settings"][setting] = wire
         if not profile["manual"] and not profile["wake_word"]:
             raise _Rejected(message("trigger_required"))
-        if profile["wake_word"] and not profile["wake_word_ids"]:
-            raise _Rejected(message("wake_selection_required"))
         try:
             ControlConfig(**profile["controls"])
         except DuplicateControlHotkey as error:
@@ -335,16 +495,14 @@ class ProfileAdapter(PageAdapter):
         except (ValueError, TypeError):
             raise _Rejected("Ungültiger Hotkey oder ungültige Aktion.") from None
         # lessThan relations on the shared candidate (requested state + wishes).
-        bundle = {key: thaw(definition.default_value) for key, definition in v.schema.items()
-                  if definition.scope == "session"}
+        bundle = dict(v.server_requested)
         bundle.update(thaw(v.settings.requested))
         bundle.update(profile["desired_settings"])
         if less_than_conflict(v.schema, bundle):
             raise _Rejected(message("cross_field_conflict"))
         if v.catalog is not None and (profile["wake_word"] or SESSION_PREFIX + SELECTION in values):
             try:
-                v.catalog.validate_selection(profile["wake_word_ids"], backend=v.server_requested.get(
-                    "wakeWord.inferenceBackend", "auto"), required=profile["wake_word"])
+                validate_wake_preference(v.catalog, profile["wake_word_ids"], profile["wake_word"], v.server_requested)
             except SettingsError as error:
                 raise _Rejected(message(error.code)) from None
         return profile, repairs
@@ -352,6 +510,7 @@ class ProfileAdapter(PageAdapter):
     # -- GUI thread (job) -------------------------------------------------------------------
     def _start_apply(self, completion, profile, repairs, changes, expected, lease_revision) -> None:
         keys = [change.key for change in changes]
+        settings_keys = [key[len(SESSION_PREFIX):] for key in keys if key.startswith(SESSION_PREFIX)]
 
         def current():
             v = self.lease.view
@@ -359,7 +518,8 @@ class ProfileAdapter(PageAdapter):
                     or (v.origin, v.context.generation, v.context.session_id) != (
                         expected.origin, expected.context.generation, expected.context.session_id)
                     or v.profile != expected.profile or v.settings.session_revision != expected.settings.session_revision
-                    or v.settings.catalog_revision != expected.settings.catalog_revision or self.check_revisions(changes)):
+                    or v.settings.catalog_revision != expected.settings.catalog_revision or self.check_revisions(changes)
+                    or any(v.schema.get(key) != expected.schema.get(key) for key in settings_keys)):
                 completion.resolve(rejected_keys(keys, message("stale_revision"), WriteStatus.CONFLICT, self.current))
                 return None
             return v
@@ -369,10 +529,11 @@ class ProfileAdapter(PageAdapter):
             return
         context = v.context
         old = v.profile
-        reconnect = (profile["manual"], profile["wake_word"],
-                     tuple(profile["wake_word_ids"]) if profile["wake_word"] else ()) != (
-            v.connected_triggers.get("manual", old["manual"]), v.connected_triggers.get("wakeWord", old["wake_word"]),
-            tuple(v.connected_wake_ids))
+        active = (v.connected_triggers.get("manual", old["manual"]),
+                  v.connected_triggers.get("wakeWord", old["wake_word"]), v.connected_wake_ids)
+        setup_fields = {("desired", key[len(SESSION_PREFIX):]) for key in keys if key.startswith(SESSION_PREFIX)}
+        reconnect = profile_reconnect_required(V2Profile(**thaw(old)), V2Profile(**profile), active, v.schema,
+            getattr(v.settings, "states", {}), uses_config=getattr(v, "uses_config", False), fields=setup_fields)
 
         def run(plan) -> None:
             if plan is None:
@@ -391,14 +552,26 @@ class ProfileAdapter(PageAdapter):
                     session_fields.append(FLAGS[key][0])
                 elif key == SESSION_PREFIX + SELECTION:
                     session_fields.append("wake_word_ids")
-                elif key.startswith(SESSION_PREFIX) and key[len(SESSION_PREFIX):] in NA_KEYS:
-                    session_fields.append(("desired", key[len(SESSION_PREFIX):]))
+                elif key.startswith(SESSION_PREFIX):
+                    name = key[len(SESSION_PREFIX):]
+                    if session_preference(v.schema.get(name), name):
+                        session_fields.append(("desired", name))
             payload = dict(profile=profile, context=context, choice=choice, drain_choice=drain, repair_fields=repairs,
                            expected_profile=expected.profile, expected_session_revision=expected.settings.session_revision,
                            expected_catalog_revision=expected.settings.catalog_revision,
                            session_fields=tuple(session_fields))
-            if not self.lease.send("apply_profile", payload, lambda reply: completion.resolve(
-                    self._results(reply, profile, keys))):
+            tracked = None
+            if self.on_apply_sending is not None:
+                reconnecting = reconnect and choice != ApplyChoice.DEFER and context.session_id is not None
+                tracked = self.on_apply_sending(v, profile, keys if reconnecting else ())
+
+            def answered(reply) -> None:
+                completion.resolve(self._results(reply, profile, keys))
+                if tracked is not None:
+                    # The lease may hide the answer behind the context change.
+                    tracked.reply(getattr(reply, "core_error", reply.error))
+
+            if not self.lease.send("apply_profile", payload, answered):
                 completion.resolve(rejected_keys(keys, message("lease_unavailable"), WriteStatus.FAILED, self.current))
 
         if reconnect and (context.activation_id or context.drain_ids):
@@ -411,6 +584,8 @@ class ProfileAdapter(PageAdapter):
         if view is not None:
             self.take_view(view)
         if reply.error is None and view is not None:
+            if EXTENDED and not _persisted(view, profile, keys):
+                return rejected_keys(keys, message("settings_readback_unconfirmed"), WriteStatus.UNKNOWN, self.current)
             return [self._success(view, key) for key in keys]
         code = reply.error or "settings_operation_failed"
         text = message(code)
@@ -419,18 +594,38 @@ class ProfileAdapter(PageAdapter):
             suggestion = self.hotkey_suggestion(excluded)
             if suggestion:
                 text += f" Vorschlag: {suggestion} (derzeit frei, noch nicht aktiviert)."
-        if code == "drain_pending_retry" or (view is not None and _persisted(view, profile, keys)):
-            return [WriteResult(key, WriteStatus.PENDING, text, self.current(key)) for key in keys]
+        saved = view is not None and _persisted(view, profile, keys)
+        if code == "drain_pending_retry" and EXTENDED and not saved:
+            return rejected_keys(keys, message("settings_readback_unconfirmed"), WriteStatus.UNKNOWN, self.current)
+        if (code == "drain_pending_retry"
+                or saved and not getattr(view, "uses_config", False)):
+            return [confirmed_write(key, WriteStatus.PENDING, text, self.current(key)) for key in keys]
         status = status_of(code)
-        return [WriteResult(key, status, text, self.current(key)) for key in keys]
+        errors = getattr(reply, "field_errors", ())
+        fields = {error.field: error.code for error in errors}
+        return [confirmed_write(key, status, message(fields[key[len(SESSION_PREFIX):]])
+                            if key.startswith(SESSION_PREFIX) and key[len(SESSION_PREFIX):] in fields else text,
+                            self.current(key), errors=errors) for key in keys]
 
     def _success(self, view, key) -> WriteResult:
         report = self.current(key)
+        if (getattr(view, "uses_config", False) and (key.startswith(SESSION_PREFIX) or key in FLAGS)
+                and (getattr(view, "profile_origin", None) or {}).get("source") == "user"):
+            if EXTENDED and key.startswith(SESSION_PREFIX):
+                setting = key[len(SESSION_PREFIX):]
+                inherits = (view.profile["wake_word_ids"] is None if setting == SELECTION
+                            else setting not in view.profile["desired_settings"])
+                if inherits:
+                    return confirmed_write(key, WriteStatus.UNKNOWN, message("settings_readback_unconfirmed"), report)
+            return confirmed_write(key, WriteStatus.PENDING, "Bestätigung des Profilwunsches steht aus.", report,
+                                   reports=(report,) if report is not None else ())
         pending = report is not None and report.requested is not UNSET and (
             report.effective is UNSET or not _equal(report.requested, report.effective))
         if pending:
-            return WriteResult(key, WriteStatus.PENDING, report.effective_from or "Gespeichert; wirksam später.", report)
-        return WriteResult(key, WriteStatus.APPLIED, "Übernommen.", report)
+            return confirmed_write(key, WriteStatus.PENDING, report.effective_from or "Gespeichert; wirksam später.", report,
+                                   reports=(report,))
+        return confirmed_write(key, WriteStatus.APPLIED, "Übernommen.", report,
+                               reports=(report,) if report is not None else ())
 
 
 class _Rejected(Exception):
@@ -454,9 +649,11 @@ def _effect(definition) -> str:
 
 
 def _reconnect_pending(v) -> bool:
-    return (v.profile["manual"], v.profile["wake_word"],
-            tuple(v.profile["wake_word_ids"]) if v.profile["wake_word"] else ()) != (
-        v.connected_triggers.get("manual"), v.connected_triggers.get("wakeWord"), v.connected_wake_ids)
+    if (v.profile["manual"], v.profile["wake_word"]) != (
+            v.connected_triggers.get("manual"), v.connected_triggers.get("wakeWord")):
+        return True
+    return (not getattr(v, "uses_config", False) and v.profile["wake_word"]
+            and tuple(v.profile["wake_word_ids"] or ()) != v.connected_wake_ids)
 
 
 def _persisted(view, profile, keys) -> bool:
@@ -475,7 +672,7 @@ def _persisted(view, profile, keys) -> bool:
                 return False
         elif key.startswith(SESSION_PREFIX):
             setting = key[len(SESSION_PREFIX):]
-            if current["desired_settings"].get(setting) != profile["desired_settings"].get(setting):
+            if not _equal(current["desired_settings"].get(setting, UNSET), profile["desired_settings"].get(setting, UNSET)):
                 return False
         elif key == REPAIR_KEY:
             if current["unresolved"]:

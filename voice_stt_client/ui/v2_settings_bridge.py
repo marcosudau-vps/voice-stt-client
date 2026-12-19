@@ -14,7 +14,7 @@ from voice_stt_client.core.settings_service import SettingsError
 
 
 # Admitted mutations finish on their original core authority after close.
-MUTATIONS = ("patch_server", "apply_profile", "delete_credential",
+MUTATIONS = ("patch_server", "apply_profile", "delete_credential", "logout_admin", "config_operation",
              "models_switch", "models_lifecycle", "models_load", "models_unload")
 OPERATIONS = ("load", "inspect", "load_credential", "verify", "models_read", *MUTATIONS)
 
@@ -26,6 +26,8 @@ class UIReply:
     operation: str
     view: object = None
     error: str | None = None
+    result: object = None
+    field_errors: tuple = ()
 
 
 class V2SettingsBridge(QObject):
@@ -82,7 +84,7 @@ class V2SettingsBridge(QObject):
             self._future = None
             self._operation = None
 
-    def request(self, operation, **payload):
+    def request(self, operation, /, **payload):
         if not self._open or self.busy or operation not in OPERATIONS:
             return None
         self._request_id += 1
@@ -112,7 +114,8 @@ class V2SettingsBridge(QObject):
                         view = session.view()
                     except (SettingsError, CommandFailure):
                         pass
-                return UIReply(epoch, request_id, operation, view=view, error=code)
+                return UIReply(epoch, request_id, operation, view=view, error=code,
+                               result=getattr(error, "result", None), field_errors=getattr(error, "errors", ()))
             except asyncio.CancelledError:
                 raise
             except Exception:

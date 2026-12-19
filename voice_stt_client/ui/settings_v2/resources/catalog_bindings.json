@@ -697,6 +697,7 @@
       "adapter": "profile",
       "key": "session.activation.segmentWatchdogWarningMs",
       "datatype": "float",
+      "editor_when_available": {"widget": "exact_int", "datatype": "int"},
       "source": {
         "kind": "session",
         "ref": "activation.segmentWatchdogWarningMs"
@@ -710,6 +711,17 @@
       "source": {
         "kind": "session",
         "ref": "activation.closingRecoveryTimeoutMs"
+      }
+    },
+    "session.recorder.language": {
+      "type": "setting",
+      "adapter": "profile",
+      "key": "session.recorder.language",
+      "datatype": "string",
+      "label": "Transkriptionssprache",
+      "source": {
+        "kind": "session",
+        "ref": "recorder.language"
       }
     },
     "session.wakeWord.sensitivity": {
@@ -737,6 +749,7 @@
       "adapter": "profile",
       "key": "session.wakeWord.cooldownMs",
       "datatype": "float",
+      "editor_when_available": {"widget": "exact_int", "datatype": "int"},
       "source": {
         "kind": "session",
         "ref": "wakeWord.cooldownMs"
@@ -747,6 +760,7 @@
       "adapter": "profile",
       "key": "session.wakeWord.preRollMs",
       "datatype": "float",
+      "editor_when_available": {"widget": "exact_int", "datatype": "int"},
       "source": {
         "kind": "session",
         "ref": "wakeWord.preRollMs"
@@ -877,6 +891,7 @@
       "adapter": "admin",
       "key": "activation.segmentWatchdogWarningMs",
       "datatype": "float",
+      "editor_when_available": {"widget": "exact_int", "datatype": "int"},
       "source": {
         "kind": "admin",
         "ref": "activation.segmentWatchdogWarningMs"
@@ -933,6 +948,7 @@
       "adapter": "admin",
       "key": "wakeWord.cooldownMs",
       "datatype": "float",
+      "editor_when_available": {"widget": "exact_int", "datatype": "int"},
       "source": {
         "kind": "admin",
         "ref": "wakeWord.cooldownMs"
@@ -947,6 +963,7 @@
       "adapter": "admin",
       "key": "wakeWord.preRollMs",
       "datatype": "float",
+      "editor_when_available": {"widget": "exact_int", "datatype": "int"},
       "source": {
         "kind": "admin",
         "ref": "wakeWord.preRollMs"

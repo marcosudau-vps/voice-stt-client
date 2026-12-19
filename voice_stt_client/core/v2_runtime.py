@@ -16,6 +16,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from .activation_mirror import FinalResult, MirrorView
 from .config import AppConfig
+from .config_layers import ConfigPersistenceError
 from .controller import CommandResult
 from .audio_capture import AudioCapture
 from .feedback_reducer import FeedbackEngine
@@ -34,7 +35,7 @@ from .connection_fallback import (ADMISSION_TIMEOUT, COOLDOWN_SECONDS, FAILURE_T
     FallbackStatus, fallback_candidates)
 from .server_profiles import (PROFILE_RESET, PROFILE_SESSION_KEYS, TRIGGER_FIELDS, ConfirmationReceipt,
     ProfileOrigin, ProfileWish, ServerProfileError, ServerProfileStore, default_session, endpoint_key,
-    pending_field, server_default_session)
+    pending_field, resolve_session_profile, server_default_session, session_part)
 from .settings_service import ProfileApplyIntent, SettingsService, SettingsHTTP, SettingsError
 from .settings_ui_service import ApplyChoice, SettingsUISession, apply_context
 from .text_injector import TextInjectionQueue, CtypesWindowsInjectionBackend
@@ -347,7 +348,7 @@ class V2Runtime:
             return profile, ProfileOrigin(key, 'override')
         load = self.profile_store.load(url) if self.profile_store is not None and key else None
         if load is not None and load.status == 'stored':
-            session = p._thaw(load.profile.session)
+            session = session_part(p._thaw(load.profile.session))
             for name in PROFILE_SESSION_KEYS:
                 setattr(profile, name, deepcopy(session[name]))
             return profile, ProfileOrigin(key, 'stored', load.profile.session, load.profile.updated_at, 'stored')
@@ -370,6 +371,24 @@ class V2Runtime:
         except SettingsError:
             return None
 
+    def unsaved_desired_setting(self, name):
+        """(wished, stored) for an explicit wish that exists in memory only, else None.
+
+        ``wished`` is None for "back to the server default", ``stored`` for "nothing
+        stored". Read-only and callable from the GUI thread: every dict read is one step.
+        """
+        for key, slot in list(self._pending_profile.items()):
+            wish = slot.get(('desired', name))
+            if wish is None:
+                continue
+            load = self.profile_store.load(key)
+            stored = (p._thaw(load.profile.session).get('desired_settings', {}).get(name)
+                      if load.status == 'stored' else None)
+            wished = None if wish.value is PROFILE_RESET else p._thaw(wish.value)
+            if wished != stored:
+                return wished, stored
+        return None
+
     def _mark_session_change(self, wishes):
         """Record explicit wishes with fresh revisions (RR-001).
 
@@ -390,7 +409,7 @@ class V2Runtime:
         """Freeze only explicit wishes belonging to this exact wire attempt."""
         key = self._current_key()
         if (key is None or self.session.binding is not binding
-                or self.session.generation != binding.generation):
+                or binding is not None and self.session.generation != binding.generation):
             return None
         slot = self._pending_profile.get(key)
         if not slot:
@@ -402,7 +421,9 @@ class V2Runtime:
             if value is PROFILE_RESET:
                 if wish.value is not PROFILE_RESET:
                     continue
-                if isinstance(field, tuple) and field[1] in defaults['desired_settings']:
+                if self.settings.uses_config and isinstance(field, tuple) and self.settings.can_profile_edit(field[1]):
+                    pass
+                elif isinstance(field, tuple) and field[1] in defaults['desired_settings']:
                     resets[field[1]] = defaults['desired_settings'][field[1]]
                 else:
                     continue
@@ -411,7 +432,7 @@ class V2Runtime:
             wishes.append(wish)
         if not wishes:
             return None
-        return ProfileApplyIntent(tuple(wishes), p._freeze(defaults), p._freeze(resets))
+        return ProfileApplyIntent(tuple(wishes), p._freeze(defaults), p._freeze(resets), key)
 
     def _build_receipt(self, binding, record):
         """Bind the verified snapshot to the revisions captured at send time."""
@@ -424,6 +445,8 @@ class V2Runtime:
         except SettingsError:
             return None
         intent = record.profile_intent
+        if intent.url is not None and intent.url != key:
+            return None
         requested = p._thaw(record.requested)
         changes = []
         triggers = {}
@@ -438,7 +461,9 @@ class V2Runtime:
             if name not in requested:
                 continue
             if wish.value is PROFILE_RESET:
-                if name in intent.reset_values and requested[name] == p._thaw(intent.reset_values[name]):
+                if record.uses_config and name in record.verified_resets:
+                    changes.append(wish)
+                elif name in intent.reset_values and requested[name] == p._thaw(intent.reset_values[name]):
                     changes.append(ProfileWish(wish.revision, field, p._freeze(requested[name])))
             elif requested[name] == p._thaw(wish.value):
                 changes.append(ProfileWish(wish.revision, field, p._freeze(requested[name])))
@@ -449,10 +474,14 @@ class V2Runtime:
             configured = record.configured_trigger or {}
             manual = triggers['manual'].value
             wake = triggers['wake_word'].value
-            selection = tuple(p._thaw(triggers['wake_word_ids'].value))
+            wake_wish = triggers['wake_word_ids'].value
+            selection = tuple(p._thaw(wake_wish) or ())
+            selection_confirmed = record.wake_selection == (selection if wake else ())
+            if record.uses_config and wake and wake_wish is None:
+                selection_confirmed = "wakeWord.selection" in record.verified_resets
             if (configured.get('manual') == manual
                     and configured.get('wakeWord') == wake
-                    and record.wake_selection == (selection if wake else ())
+                    and selection_confirmed
                     and (manual or wake)):
                 changes.extend(triggers[field] for field in TRIGGER_FIELDS)
         if not changes:
@@ -539,8 +568,12 @@ class V2Runtime:
                                     session_id=binding.session_id, generation=binding.generation)
                 self._publish_safely()
                 return
+            fallbacks = ()
+            if getattr(self.settings, 'uses_config', False):
+                _, fallbacks = resolve_session_profile(
+                    session, self.settings.schema, self.settings.admission_defaults, self.settings.catalog)
             self.settings.profile_origin = ProfileOrigin(
-                key, 'stored', p._freeze(session), None, 'stored')
+                key, 'stored', p._freeze(session), None, 'stored', fallbacks)
             self._observe.audit('client.settings.server_profile_saved', details=dict(keys=len(saved)),
                                 session_id=binding.session_id, generation=binding.generation)
             self._publish_safely()
@@ -770,7 +803,7 @@ class V2Runtime:
                 return p._freeze(profile.desired_settings[field[1]])
             return PROFILE_RESET
         if field == 'wake_word_ids':
-            return p._freeze(list(profile.wake_word_ids))
+            return p._freeze(profile.wake_word_ids)
         return p._freeze(getattr(profile, field))
 
     async def _transaction(self, operation):
@@ -1597,7 +1630,7 @@ class V2Runtime:
                     self._publish_safely()
                 result = CommandResult(True, 'applied')
                 return result
-            except Exception:
+            except Exception as error:
                 if saved:
                     # Exactly this change set is undone; re-saving ``old``
                     # would persist temporary overrides (AP-FINAL-CONNECTION-R03).
@@ -1616,6 +1649,8 @@ class V2Runtime:
                     await self.logs.update_config(replace(old.server, url=self.session.config.url), old.event_stream)
                 if observability_changed:
                     self._apply_observability(old.logging.observability)
+                if isinstance(error, ConfigPersistenceError) and error.code == "stale_revision":
+                    result = CommandResult(False, "stale_revision")
                 return result
             finally:
                 if audio_changed:

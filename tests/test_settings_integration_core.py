@@ -77,7 +77,8 @@ class InventoryTests(unittest.TestCase):
                 self.assertEqual(getattr(saved, field), getattr(spec, field), (name, field))
         self.assertEqual(refs["control"], {f.name for f in dataclasses.fields(ControlConfig)})
         self.assertEqual(refs["profile"], {"manual", "wake_word"})
-        self.assertEqual(refs["session"], set(SESSION_KEYS))
+        # Config-capable servers additionally support language at session setup.
+        self.assertEqual(refs["session"], {*SESSION_KEYS, "recorder.language"})
         self.assertEqual(refs["admin"], set(SERVER_DEFAULT_KEYS))
         self.assertEqual(refs["connection"], {"server.url"})
         self.assertTrue(set(inventory.FEEDBACK_LOCAL_PATHS) <= refs["local"])

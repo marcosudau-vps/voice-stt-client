@@ -18,9 +18,9 @@ WARNING = "activation.segmentWatchdogWarningMs"
 REFRESH = "activation.segmentWatchdogRefreshMs"
 SECRET = "synthetic-admin-secret-4711"
 SHORT_SECRET = "mi"  # occurs inside "Admin" of the 401 message
-# AP-FINAL-CONNECTION-R03 (WP9): two areas, element IDs unchanged.
-AREAS = {"area.client": ("tab.connection", "tab.general", "tab.hotkeys", "tab.audio", "tab.appearance",
-                         "tab.feedback", "tab.history", "tab.diagnostics"),
+# C3 reorganizes presentation; all existing setting and action IDs stay stable.
+AREAS = {"area.client": ("tab.connection", "tab.audio", "tab.general", "tab.appearance",
+                         "tab.feedback", "tab.diagnostics"),
          "area.server": ("tab.session", "tab.admin")}
 TABS = tuple(tab for tabs in AREAS.values() for tab in tabs)
 
@@ -112,6 +112,13 @@ class StructureTests(PageCase):
         bindings = self.page.catalog.bindings["entries"]
         for entry_id in bindings:
             self.assertIn(entry_id, self.session.tree.by_id, entry_id)
+        exact = "exact_int" in self.page.registry.widgets
+        for facet in ("session", "admin"):
+            for key in (WARNING, "wakeWord.cooldownMs", "wakeWord.preRollMs"):
+                element = self.session.tree.by_id[f"{facet}.{key}"]
+                self.assertEqual(element.widget, "exact_int" if exact else "server_slider_spin")
+                self.assertEqual(element.datatype, "int" if exact else "float")
+            self.assertEqual(self.session.tree.by_id[f"{facet}.{KEY}"].widget, "server_slider_spin")
         self.assertFalse([d for d in self.page.catalog.loaded.diagnostics if d.severity is Severity.ERROR])
         # Domain facts live in the catalog, the layout only places IDs.
         layout = json.loads(self.page.catalog.loaded and (
@@ -120,6 +127,34 @@ class StructureTests(PageCase):
         text = json.dumps(layout)
         for forbidden in ('"default"', '"min"', '"max"', '"choices"', '"datatype"'):
             self.assertNotIn(forbidden, text)
+
+    def test_c3_places_daily_settings_above_collapsed_details(self):
+        tree = self.session.tree
+        self.assertEqual([node.label for node in tree.by_id["area.client"].children],
+                         ["Verbindung", "Mikrofon & Hotkeys", "Text & Verlauf", "Overlay",
+                          "Signaltöne & LED", "Diagnose"])
+        self.assertEqual([node.id for node in tree.by_id["tab.session"].children],
+                         ["session.timing", "session.wake"])
+        for below, abroad in (
+            ("local.audio.sample_rate", "audio.mic.details"),
+            ("action.history_clear", "history.details"),
+            ("local.v2_overlay.appearance.font_size_pt", "appearance.overlay_font"),
+            ("session.activation.segmentWatchdogWarningMs", "session.timing.safety"),
+            ("session.wakeWord.cooldownMs", "session.wake.details"),
+        ):
+            with self.subTest(below=below):
+                self.assertIn(abroad, [e.id for e in tree.by_id[below].ancestors()])
+                self.assertFalse(self.page.panel.view._containers[abroad].is_expanded())
+                self.assertTrue(self.page.navigate_to(below), below)
+                self.assertTrue(self.page.panel.view._containers[abroad].is_expanded())
+        for element, scope in (
+            ("local.v2_overlay.show_realtime_text", "area.client"),
+            ("session.recorder.language", "tab.session"),
+            ("profile.wake_word", "session.wake"),
+            ("admin.activation.followupTimeoutMs", "admin.protected"),
+            ("admin.models.realtime", "admin.protected"),
+        ):
+            self.assertIn(scope, [e.id for e in tree.by_id[element].ancestors()])
 
     def test_choice_lists_come_from_the_value_authority(self):
         for element in self.session.tree.walk():
@@ -289,9 +324,13 @@ class CoreTests(PageCase):
                          *(f"admin.models.lifecycle.{name}" for name in
                            ("automaticUnloadEnabled", "idleTimeoutSeconds", "memoryPolicyEnabled",
                             "allowTwoMediumModels"))}
+        # This fixture implements the legacy server contract without Config setup fields.
+        language = "session.recorder.language"
+        self.assertEqual(self.state(language).status, self.Status.UNAVAILABLE)
+        self.assertFalse(self.session.access(language).editable)
         bad, locked = [], set()
         for element in self.session.tree.walk():
-            if element.bind is None:
+            if element.bind is None or element.id == language:
                 continue
             status = self.state(element.id).status
             if element.id in locked_models:
@@ -324,13 +363,15 @@ class CoreTests(PageCase):
     def test_less_than_uses_the_shared_candidate(self):
         # warning >= refresh is rejected as a whole; nothing is saved.
         refresh = self.state("session." + REFRESH).display
-        self.session.edit("session." + WARNING, refresh)
+        warning_id = "session." + WARNING
+        native_ms = self.session.tree.by_id[warning_id].datatype == "int"
+        self.session.edit(warning_id, round(refresh * 1000) if native_ms else refresh)
         report = self.submit()
         self.assertFalse(report.ok)
         self.assertEqual(self.core.saved, [])
         # Lowering warning and raising refresh *together* is fine.
         self.session.discard_all()
-        self.session.edit("session." + WARNING, 40.0)
+        self.session.edit(warning_id, 40000 if native_ms else 40.0)
         self.session.edit("session." + REFRESH, 200.0)
         report = self.submit()
         self.assertTrue(report.ok, report.summary())

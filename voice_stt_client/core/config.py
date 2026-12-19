@@ -1346,7 +1346,8 @@ class AppConfig:
         if path is not None or layers is None:
             self.save(Path(path) if path else getattr(self, "_config_source_path", DEFAULT_USER_CONFIG_PATH))
             return None
-        return layers.persist(self.to_document())
+        resets, checked = vars(self).pop("_settings_transaction", ((), False))
+        return layers.persist(self.to_document(), resets=resets, check_disk=checked)
 
     def revert_user(self, receipt: Optional[PersistReceipt]) -> None:
         """Undo exactly one ``save_user`` (rollback of a failed transaction)."""

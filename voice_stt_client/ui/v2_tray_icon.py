@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 _RETRYING = (Transport.CONNECTING, Transport.ACCEPTING, Transport.CONFIGURING, Transport.BACKOFF)
 _STOPPED = (Transport.STOPPING, Transport.CLOSED)
-_RECOVERY_COLORS = (IndicatorColor.DARK_GREEN, IndicatorColor.GREEN)
+_RECOVERY_COLORS = (IndicatorColor.DARK_GREEN, IndicatorColor.GREEN, IndicatorColor.DARK_BLUE)
 
 
 class V2TrayIcon:

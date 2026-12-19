@@ -13,11 +13,11 @@ import tempfile
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
-from install_dsw_wheel import SHA256 as DSW_SHA256, WHEEL as DSW_WHEEL, download
+from install_dsw_wheel import SHA256 as DSW_SHA256, VERSION as DSW_VERSION, WHEEL as DSW_WHEEL, download
 
 
 WHEELS = (
-    (DSW_WHEEL, DSW_SHA256, 'dynamic-settings-widget', '2.0.0', 'VOICE_STT_DSW_WHEEL_URL'),
+    (DSW_WHEEL, DSW_SHA256, 'dynamic-settings-widget', DSW_VERSION, 'VOICE_STT_DSW_WHEEL_URL'),
     ('dynamic_icon_engine-1.0.0-py3-none-any.whl',
      'eba1cda2196a577b4ad6bcd4b9fd30a0f8cc72b99463e0eae2021e5049497c7c',
      'dynamic-icon-engine', '1.0.0', 'VOICE_STT_ICON_ENGINE_WHEEL_URL'),

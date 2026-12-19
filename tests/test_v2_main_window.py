@@ -420,7 +420,7 @@ class TestMainWindow(QtTestCase):
         self.assertEqual(tray.status_action.text(), "Bereit")
         self.assertEqual(tray.tray.toolTip(), "RealtimeSTT – Bereit")
         self.assertTrue(tray.toggle_action.isEnabled())
-        self.assertEqual(center(tray.tray.icon()).name(), IndicatorColor.DARK_GREEN.value)
+        self.assertEqual(center(tray.tray.icon()).name(), IndicatorColor.DARK_BLUE.value)
         self.assertEqual(row.widget.style_name(), "success")
 
     def test_late_blocked_runtime_view_keeps_worker_fatal_tray_presentation(self):

@@ -37,7 +37,7 @@ class OfflineStructure(PageCase):
                 self.assertTrue(self.page.navigate_to(page.id), page.id)
                 self.settle(0.02)
         rendered = {bar.tabText(i).replace("&&", "&") for bar in self.page.findChildren(QTabBar) for i in range(bar.count())}
-        self.assertTrue({"Client", "Server", "Verbindung", "Lokale Trigger & Hotkeys", "Sitzung",
+        self.assertTrue({"Client", "Server", "Verbindung", "Mikrofon & Hotkeys", "Sitzung",
                          "Administration"} <= rendered, rendered)
 
     def test_every_bound_setting_is_still_reachable(self):

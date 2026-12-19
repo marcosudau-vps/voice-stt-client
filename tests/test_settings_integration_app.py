@@ -20,6 +20,7 @@ from tests.test_settings_integration_support import IN_CHILD, ChildQtCase, accep
 
 class AppHostCase(ChildQtCase):
     open_before_start = False
+    layered_config = False
 
     def setUp(self):
         if not IN_CHILD:
@@ -49,6 +50,10 @@ class AppHostCase(ChildQtCase):
             self.addCleanup(active.stop)
         self.world = World()
         config = config_in(self.folder.name)
+        if self.layered_config:
+            from voice_stt_client.core.config import AppConfig
+            config.save(config._config_source_path)
+            config = AppConfig.load(config._config_source_path, environ={})
         self.runtime = None
         self.injection_backend = MockInjectionBackend()
 
@@ -97,6 +102,28 @@ class AppHostCase(ChildQtCase):
     def path(self):
         return self.desktop.config._config_source_path
 
+
+class F1LocalHostTests(AppHostCase):
+    layered_config = True
+
+    def test_shared_contract_commits_and_resets_through_the_runtime(self):
+        from voice_stt_client.core.config import AppConfig
+        from voice_stt_client.core.settings_contract import Operation as Op
+
+        config = self.host.local_config
+        address = "text_injection.append_space"
+        initial = config.read(Op.INFO, address)
+        self.assertIs(initial.value.effective, False)
+        results = []
+        config.mutate(Op.SET, key=address, value=True, base_revision=initial.revision, done=results.append)
+        self.pump(lambda: len(results) == 1)
+        self.assertTrue(results[-1].success, results[-1])
+        self.assertTrue(AppConfig.load(self.path(), environ={}).text_injection.append_space)
+        config.mutate(Op.RESET, key=address, base_revision=results[-1].revision, done=results.append)
+        self.pump(lambda: len(results) == 2)
+        self.assertTrue(results[-1].success, results[-1])
+        self.assertTrue(results[-1].value.effective)
+        self.assertEqual(self.runtime.config.setting_source("text_injection", "append_space"), "packaged")
 
 class AppHostTests(AppHostCase):
     def test_local_apply_uses_the_established_transaction_and_persists(self):
@@ -323,6 +350,22 @@ class ProductiveHooksTests(AppHostCase):
             self.assertEqual(self.desktop.config.feedback.sounds_enabled, wanted)
             led.assert_not_called()
             network.assert_not_called()
+
+    def test_wake_choices_are_reloaded_when_settings_reopens_in_same_session(self):
+        key = "session.wakeWord.selection"
+        self.assertTrue(self.page.navigate_to(key))
+        source = self.session.choices_source(self.session.element(key))
+        self.pump(lambda: bool(self.session.options(source)))
+        choices = self.session.options(source)
+        old_context = self.page.lease.view.settings.session_id
+
+        self.desktop.main_window.close()
+        self.pump(lambda: not self.page.lease.available)
+        self.desktop.tray.settings_action.trigger()
+        self.pump(lambda: self.page.lease.view is not None and self.page.lease.view.connected_ready)
+        self.assertEqual(self.page.lease.view.settings.session_id, old_context)
+        self.assertTrue(self.page.navigate_to(key))
+        self.pump(lambda: self.session.options(source) == choices, message="wake choices missing after reopen")
 
     def test_queued_profile_is_rejected_when_the_connection_context_changes(self):
         from dynamic_settings_widget import WriteRequest

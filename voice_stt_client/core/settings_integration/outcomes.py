@@ -28,23 +28,27 @@ _REJECTED = {
     "read_only_runtime_authority", "wrong_scope", "unknown_key", "invalid_type", "out_of_range",
     "value_not_allowed", "too_few_items", "cross_field_conflict", "wake_selection_required",
     "wake_selection_not_canonical", "wake_selection_unavailable", "wake_selection_no_common_backend",
+    "wake_word_selection_not_allowed", "invalid_batch", "unsupported_operation",
     "invalid_wake_backend", "server_settings_rejected", "session_settings_rejected",
     "activation_choice_required", "drain_choice_required", "invalid_choice", "trigger_required",
     "hotkey_registration_failed", "profile_persistence_failed", "profile_persistence_required",
     "settings_metadata_required", "empty_settings_patch", "invalid_seconds", "invalid_value",
     "decision_cancelled", "v2_settings_required", "local_apply_failed", "unsupported_key",
-    "activation_close_rejected", "deferred",
+    "activation_close_rejected", "deferred", "invalid_config_request", "native_batch_unsupported",
     # AP-FINAL-DELIVERY engine/model facet: refused before or by the server, unchanged.
     "model_not_in_catalog", "model_unavailable", "model_shared_required", "kroko_single_identity",
     "models_switch_rejected", "models_lifecycle_rejected", "models_lifecycle_busy", "models_unload_busy",
     "models_already_loaded", "models_already_unloaded",
 }
-_DENIED = {"admin_unauthorized", "admin_disabled", "admin_check_required", "admin_key_required"}
-_CONFLICT = {"settings_revision_conflict", "apply_context_changed", "stale_revision", "models_changed_concurrently"}
+_DENIED = {"admin_unauthorized", "admin_disabled", "admin_check_required", "admin_key_required",
+           "admin_required", "admin_connection_required", "admin_state_unconfirmed", "admin_key_invalid",
+           "admin_key_not_allowed", "public_undo_scope_unconfirmed", "config_read_only"}
+_CONFLICT = {"settings_revision_conflict", "apply_context_changed", "stale_revision", "models_changed_concurrently",
+             "persistent_config_changed"}
 _FAILED = {"dialog_closed", "core_unavailable", "settings_busy", "server_switch_in_progress",
            "server_origin_changed", "http_unavailable", "http_timeout", "http_worker_busy",
            "credential_store_unavailable", "lease_unavailable", "coordinator_closed", "not_connected",
-           "models_read_failed", "models_reconcile_required"}
+           "models_read_failed", "models_reconcile_required", "local_apply_unavailable"}
 _UNKNOWN = {"http_outcome_unknown", "server_patch_not_confirmed", "settings_not_confirmed",
             "settings_operation_failed", "connection_changed", "server_persistence_failed",
             "settings_snapshot_timeout", "timeout", "invalid_server_patch_response", "outcome_unknown",
@@ -62,6 +66,16 @@ MESSAGES = {
     "server_persistence_failed": "Der Server konnte die Änderung nicht speichern (500). Serverwerte werden neu gelesen.",
     "credential_store_unavailable": "Windows-Anmeldeinformationsverwaltung nicht verfügbar. Key bleibt höchstens im Prozessspeicher; kein Klartextfallback.",
     "http_outcome_unknown": "Die Antwort fehlt. Der Ausgang ist unklar; Werte werden neu gelesen.",
+    "config_outcome_unknown": "Die Config-Antwort fehlt. Der Ausgang ist unklar. Werte vor erneutem Anwenden prüfen.",
+    "settings_readback_unconfirmed": "Die Änderung wurde gesendet. Der Rücklesestand konnte nicht bestätigt werden.",
+    "admin_state_unconfirmed": "Die Admin-Abmeldung wurde nicht bestätigt. Admin-Zugriffe bleiben gesperrt.",
+    "admin_key_not_allowed": "Für einen öffentlichen Aufruf ist kein Admin-Key zulässig.",
+    "public_undo_scope_unconfirmed": "Die letzte Transaktion ist nicht vollständig als eigene Session-Änderung bestätigt.",
+    "native_batch_unsupported": "Diese lokalen Änderungen benötigen eigene Übernahmen.",
+    "persistent_config_changed": "Die Konfigurationsdatei wurde inzwischen geändert. Werte neu laden.",
+    "config_read_only": "Die lokale Konfiguration ist schreibgeschützt.",
+    "local_apply_unavailable": "Der lokale Übernahmepfad ist momentan nicht verfügbar.",
+    "admin_connection_required": "Für die Admin-Freigabe ist eine betriebsbereite Verbindung erforderlich.",
     "apply_context_changed": "Diktat oder Verbindung hat sich geändert. Erneut prüfen und entscheiden.",
     "connection_changed": "Die Verbindung wurde während der Anfrage geändert. Werte werden neu gelesen.",
     "server_origin_changed": "Der Server wurde gewechselt. Werte und Rechte werden für den neuen Server neu geladen.",
@@ -81,6 +95,7 @@ MESSAGES = {
     "read_only_runtime_authority": "Laufzeitpausen werden über die Hotkeys gesteuert, nicht hier gespeichert.",
     "trigger_required": "Mindestens eine Triggerquelle (manuell oder Wake Word) muss aktiv bleiben.",
     "wake_selection_required": "Mit aktivem Wake Word muss mindestens ein Wake Word gewählt sein.",
+    "wake_word_selection_not_allowed": "Eine neue Wake-Auswahl benötigt einen aktivierten Wake-Trigger.",
     "wake_selection_unavailable": "Ein gewähltes Wake Word ist derzeit nicht verfügbar. Bitte abwählen.",
     "wake_selection_not_canonical": "Ein gewähltes Wake Word fehlt im Serverkatalog. Bitte abwählen.",
     "wake_selection_no_common_backend": "Die gewählten Wake Words haben kein gemeinsames Backend.",

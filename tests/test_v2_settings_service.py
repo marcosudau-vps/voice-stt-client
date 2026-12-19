@@ -62,6 +62,8 @@ class FakeHTTP:
                 if isinstance(value, Exception):
                     raise value
                 return value
+            if path.startswith("/config/"):
+                return HttpResponse(404, {})
             if path == "/api/v2/info":
                 return HttpResponse(200, {key: self.schema[key] for key in
                     ("protocolVersion", "serverVersion", "serverCommit") if key in self.schema})

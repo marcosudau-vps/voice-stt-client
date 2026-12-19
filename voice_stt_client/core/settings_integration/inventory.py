@@ -2,8 +2,8 @@
 
 The inventory is *derived* from the client's actual authorities -- the local
 ``SettingDefinition`` tuples, ``ControlConfig``, ``V2Profile`` trigger flags,
-the V2 session/server key sets of ``settings_service`` and the feedback event
-catalogue of AP-04B. It holds no values, defaults or constraints of its own.
+the existing V2 page bindings and the feedback event catalogue of AP-04B.
+Config-capable servers supply the live definitions, operations and values.
 
 ``check_bindings`` compares an explicit binding resource (the page's
 ``catalog_bindings.json``) with this inventory, so a field can neither be lost
@@ -158,17 +158,20 @@ def source_inventory() -> tuple[SourceItem, ...]:
                                 "Profilkandidat über SettingsUISession.apply_profile"))
     for key in SESSION_KEYS:
         if key in NA_KEYS:
-            rule = "Profilwunsch (desired_settings), session settings.patch bei Verbindung"
+            rule = "Profilwunsch (desired_settings), Apply und Bestätigung nach Session-Schema"
         elif key in UNSUPPORTED_SESSION:
             rule = "nur lesbar (nicht einzeln startbar, Serverdefault)"
         elif key in SUPPRESSION_KEYS:
             rule = "nur lesbar (Laufzeitautorität trigger_suppression.set)"
         else:
-            rule = "Profilwunsch (wake_word_ids), nächste Verbindung"
+            rule = "Profilwunsch (wake_word_ids), Config-Apply oder Hello nach Bindung und Policy"
         items.append(SourceItem("session", key, "profile", "Serverschema + SettingsReport", rule))
+    items.append(SourceItem(
+        "session", "recorder.language", "profile", "Serverschema + SettingsReport",
+        "Profilwunsch (desired_settings), Session-Setup über Hello bei nächster Verbindung"))
     for key in SERVER_DEFAULT_KEYS:
-        items.append(SourceItem("admin", key, "admin", "Serverschema + /api/v2/settings/server",
-                                "Admin: verify/patch_server nach bestätigter Prüfung"))
+        items.append(SourceItem("admin", key, "admin", "Serverfacette von Schema und INFO",
+                                "Admin: bestätigte Freigabe und Config-Schreibrechte"))
     for key in MODEL_SELECTION_REFS:
         items.append(SourceItem("admin_model", key, "admin", "GET/PUT /api/models/active + GET /api/models",
                                 "Admin: models_switch nach Bestätigung, Readback"))

@@ -152,7 +152,7 @@ class ResolveTests(unittest.TestCase):
     def test_unavailable_wake_word_resets_the_trigger_group(self):
         stored = default_session() | {"wake_word": True, "wake_word_ids": ["gone"]}
         used, fallbacks = resolve_session_profile(stored, SCHEMA, {}, Catalog(("present",)))
-        self.assertEqual((used["manual"], used["wake_word"], used["wake_word_ids"]), (True, False, []))
+        self.assertEqual((used["manual"], used["wake_word"], used["wake_word_ids"]), (True, False, None))
         self.assertEqual(fallbacks[0].key, "trigger")
 
     def test_server_default_session_is_complete(self):

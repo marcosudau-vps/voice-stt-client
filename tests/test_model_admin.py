@@ -85,6 +85,18 @@ class Core(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.http.model_calls, [("GET", "/api/models", None, None)])
         self.assertNotIn(SECRET, repr(view) + repr(self.http.model_calls))
 
+    async def test_pending_pro_license_sends_switch_but_server_can_refuse(self):
+        item = next(row for row in self.http.catalog_models if row["id"] == PRO.split("/")[1])
+        item["switchRequiresLicenseCheck"] = True
+        view = await self.verified()
+        catalog_entry = view.models.snapshot.entry(PRO)
+        self.assertFalse(catalog_entry.available)
+        self.assertTrue(catalog_entry.selectable)
+        with self.assertRaisesRegex(SettingsError, "models_switch_rejected"):
+            await self.ui.models_switch(PRO, PRO, True, expected=SHARED)
+        self.assertEqual(len(self.http.puts()), 1)
+        self.assertEqual(m.selection_of(self.ui.view().models.snapshot), m.Selection(*SHARED))
+
     async def test_switch_sends_only_lane_fields_once_and_confirms_by_readback(self):
         await self.verified()
         view = await self.ui.models_switch(TINY, KROKO, False, expected=SHARED)

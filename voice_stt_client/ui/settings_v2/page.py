@@ -39,6 +39,7 @@ from .adapters import (
     ADMIN_SCOPE, SAVED_KEY, AdminAdapter, AppActionsAdapter, ConnectionAdapter, FeedbackAdapter, LocalAdapter,
     ProfileAdapter,
 )
+from .apply_status import ReconnectApplyStatus
 from .catalog import SettingsCatalog, load_settings_catalog, register_types
 from .decisions import DialogDecisionProvider
 from .editors import ClientHotkeyEditor, EventSoundsEditor, HistoryElement, LefxRulesEditor, confirm_box
@@ -176,6 +177,9 @@ class SettingsPage(QWidget):
         self.panel.reload_button.clicked.disconnect()
         self.panel.reload_button.clicked.connect(self.reload)
         self.panel.view.confirm = self.confirm  # type: ignore[method-assign]
+        # After the panel: its own message handlers run first.
+        self.apply_status = ReconnectApplyStatus(self.panel, self.session, self.lease, self)
+        self.profile.on_apply_sending = self.apply_status.begin
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.panel)
@@ -203,6 +207,7 @@ class SettingsPage(QWidget):
 
     def suspend(self) -> None:
         """End the window's lease, keeping the page reusable."""
+        self.apply_status.discard()
         self.deactivate()
         self.coordinator.discard_queued()
         cancel = getattr(self.decisions, "cancel", None)
@@ -227,6 +232,7 @@ class SettingsPage(QWidget):
         self.connection.runtime_context_changed(context)
         if old is not None and self._started:
             if old[0] != endpoint:
+                self.apply_status.server_changed()
                 self._discard_server_drafts()
             self._stop_previews()
             self.lease.context_changed(generation, session_id)
@@ -265,6 +271,7 @@ class SettingsPage(QWidget):
         if self._shut_down:
             return
         self._shut_down = True
+        self.apply_status.discard()
         self.deactivate()
         cancel = getattr(self.decisions, "cancel", None)
         if callable(cancel):
@@ -345,6 +352,7 @@ class SettingsPage(QWidget):
         """The core ended the lease (e.g. server switched elsewhere): one fresh lease."""
         if self._shut_down:
             return
+        self.apply_status.server_changed()
         self._refresh_config()
         if self._active:
             self.lease.ensure_open()
@@ -361,6 +369,7 @@ class SettingsPage(QWidget):
             adapter.refresh(config)
 
     def _switched(self, result) -> None:
+        self.apply_status.server_changed()
         self._discard_server_drafts()
         self._refresh_config()
         # The settings lease is bound to the old origin: open a fresh one.

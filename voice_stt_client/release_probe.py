@@ -295,8 +295,14 @@ def composed_gui_probe(qt, config):
             areas = page.catalog.tree.root.children
             settings_areas = {area.label: [child.label for child in area.children] for area in areas}
             tabs_count = sum(len(area.children) for area in areas)
-            require([area.id for area in areas] == ["area.client", "area.server"] and tabs_count == 10,
-                    "Settings tab inventory is incomplete.")
+            expected_areas = {
+                "area.client": ("tab.connection", "tab.audio", "tab.general", "tab.appearance",
+                                "tab.feedback", "tab.diagnostics"),
+                "area.server": ("tab.session", "tab.admin"),
+            }
+            actual_areas = {area.id: tuple(child.id for child in area.children) for area in areas}
+            require(list(actual_areas) == list(expected_areas) and actual_areas == expected_areas,
+                    "Settings tab inventory does not match the approved C3 layout.")
 
             page.navigate_to("connection.target")
             wait(lambda: page.findChild(ServerConnectionEditor) is not None)
