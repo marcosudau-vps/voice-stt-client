@@ -115,6 +115,20 @@ class ModelsPage(PageCase):
         self.assertEqual(self.page.admin.current("models.final").requested, TINY)
         self.assertNotIn(SECRET, repr(self.core.http.model_calls) + repr(self.session.values()))
 
+    def test_apply_footer_explains_a_saved_unloaded_model_without_claiming_it_is_loaded(self):
+        from dynamic_settings_widget import UNSET
+        self.core.http.life.update(loaded=False, state="unloaded")
+        self.unlock()
+        self.session.edit(FINAL_ID, TINY)
+        report = self.submit()
+        self.assertIs(self.result(report, FINAL_ID).status, self.WriteStatus.PENDING)
+        self.assertEqual(self.state(FINAL_ID).requested, TINY)
+        self.assertIs(self.state(FINAL_ID).effective, UNSET)
+        self.assertEqual(len(self.model_writes()), 1)
+        footer = self.page.panel.status.text()
+        self.assertIn("Modellwahl gespeichert. Der Server lädt das neue Modell bei Bedarf.", footer)
+        self.assertNotIn("angenommen, noch nicht wirksam", footer)
+
     def test_declined_confirmation_changes_nothing(self):
         self.unlock()
         self.answer = False
@@ -158,6 +172,7 @@ class ModelsPage(PageCase):
         self.session.edit(FINAL_ID, TINY)
         report = self.submit()
         self.assertEqual(self.result(report, FINAL_ID).status, self.WriteStatus.UNKNOWN)
+        self.assertNotIn("Modellwahl gespeichert", self.page.panel.status.text())
         self.assertIn("neu lesen", str(self.page.admin.current("models.status").effective))
         result = self.click_action("action.models_load")
         self.assertFalse(result.ok)

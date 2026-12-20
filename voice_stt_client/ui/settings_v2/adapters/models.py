@@ -38,6 +38,7 @@ MODEL_WRITE_KEYS = (*SELECTION_KEYS, *LIFECYCLE_KEYS)
 MODEL_REPORT_KEYS = (*MODEL_WRITE_KEYS, MODEL_STATUS, LIFECYCLE_STATUS)
 MODEL_ACTIONS = ("models_read", "models_load", "models_unload")
 MODEL_CHOICES = "model_options"
+MODEL_SAVED_MESSAGE = "Modellwahl gespeichert. Der Server lädt das neue Modell bei Bedarf."
 
 ENGINE_LABELS = {"faster_whisper": "Faster-Whisper", "kroko_onnx": "Kroko"}
 STATE_LABELS = {"loaded": "geladen", "unloaded": "entladen", "loading": "wird geladen …",
@@ -162,7 +163,7 @@ class ModelFacetMixin:
             parts.append(message(models.last_error))
         elif models.last_result:
             parts.append({"switch_reloaded": "Modellwechsel bestätigt; Worker neu geladen.",
-                          "switch_saved": "Modellwahl gespeichert. Der Server lädt das neue Modell bei Bedarf.",
+                          "switch_saved": MODEL_SAVED_MESSAGE,
                           "configure_lifecycle": "Lifecycle-Einstellung bestätigt.",
                           "load": "Laden bestätigt.", "unload": "Entladen bestätigt."}.get(models.last_result, ""))
         return " ".join(part for part in parts if part)
@@ -341,8 +342,8 @@ class ModelFacetMixin:
             if reply.error is None and reply.view is not None and reply.view.models is not None:
                 result = reply.view.models.last_result
                 if result == "switch_saved":
-                    completion.resolve([WriteResult(key, WriteStatus.PENDING, "Modellwahl gespeichert. Der Server lädt "
-                                                    "das neue Modell bei Bedarf.", self.current(key)) for key in keys])
+                    completion.resolve([WriteResult(key, WriteStatus.PENDING, MODEL_SAVED_MESSAGE,
+                                                    self.current(key)) for key in keys])
                 else:
                     completion.resolve([WriteResult(key, WriteStatus.APPLIED, "Serverweit übernommen (bestätigt).",
                                                     self.current(key)) for key in keys])

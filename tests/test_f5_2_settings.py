@@ -140,6 +140,21 @@ class ReconnectApplyMessage(unittest.TestCase):
         self.label.show_message(report.summary())
         self.session.submission_finished.emit(report)
 
+    def test_model_footer_keeps_other_pending_and_failed_results(self):
+        from voice_stt_client.ui.settings_v2.adapters.models import MODEL_SAVED_MESSAGE
+
+        self.status.discard()
+        report = SubmissionReport(results={
+            "admin.models.final": WriteResult("models.final", WriteStatus.PENDING, MODEL_SAVED_MESSAGE),
+            "profile.wake_word": WriteResult("wake_word", WriteStatus.PENDING, "Later"),
+            "client.foo": WriteResult("foo", WriteStatus.REJECTED, "Rejected"),
+        }, finished=True)
+        self.session.submission_finished.emit(report)
+        self.assertIn(MODEL_SAVED_MESSAGE, self.label.text())
+        self.assertIn("1 angenommen, noch nicht wirksam", self.label.text())
+        self.assertIn("1 abgelehnt", self.label.text())
+        self.assertIs(report.results["admin.models.final"].status, WriteStatus.PENDING)
+
     def see(self, view):
         self.lease.view = view
         self.field.effective = view.settings.effective.get(KEY)

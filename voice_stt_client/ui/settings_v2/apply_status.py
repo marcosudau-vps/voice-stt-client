@@ -1,4 +1,4 @@
-"""Apply message of a transcription language change that reconnects.
+"""Settings footer messages for a reconnecting language change or saved model choice.
 
 The reconnect is a context boundary: DSW ends the running submission as
 unknown. This module keeps that one operation and replaces its panel message
@@ -21,6 +21,7 @@ from dynamic_settings_widget import WriteStatus
 from voice_stt_client.core.settings_integration.values import thaw
 
 from .adapters.base import same_value
+from .adapters.models import MODEL_SAVED_MESSAGE, SELECTION_KEYS
 
 LANGUAGE_KEY = "recorder.language"
 LANGUAGE_BINDING = "session." + LANGUAGE_KEY
@@ -31,6 +32,28 @@ CHECKING = "Übernahme wird geprüft …"
 UNCONFIRMED = "Übernahme nicht bestätigt"
 CONTEXT_SWITCHED = "Übernahme nicht bestätigt (Server oder Profil gewechselt)"
 _PROFILE_FIELDS = ("manual", "wake_word", "wake_word_ids", "controls", "desired_settings")
+_MODEL_BINDINGS = frozenset(f"admin.{key}" for key in SELECTION_KEYS)
+
+
+def _model_saved_results(report):
+    return {key for key, result in report.results.items()
+            if key in _MODEL_BINDINGS and result.status is WriteStatus.PENDING
+            and result.message == MODEL_SAVED_MESSAGE}
+
+
+def _footer_text(report, *, exclude=(), extra=""):
+    """Keep write outcomes intact; only explain a confirmed model choice in the footer."""
+    saved = _model_saved_results(report)
+    remaining = {key: result for key, result in report.results.items()
+                 if key not in saved and key not in exclude}
+    pieces = []
+    if remaining or report.invalid or report.withheld:
+        pieces.append(replace(report, results=remaining).summary())
+    if saved:
+        pieces.append(MODEL_SAVED_MESSAGE)
+    if extra:
+        pieces.append(extra)
+    return " · ".join(pieces) or report.summary()
 
 
 def _profile_of(profile) -> dict:
@@ -165,6 +188,8 @@ class ReconnectApplyStatus(QObject):
                 return
         # A newer or plainly answered submission owns the message now.
         self._forget()
+        if _model_saved_results(report):
+            self._finish((_footer_text(report), "success" if report.ok else "warning"))
 
     def check(self) -> None:
         pending = self._pending
@@ -184,7 +209,7 @@ class ReconnectApplyStatus(QObject):
                 self._note = (self._summary_without_language(
                     f"Feld zeigt „{pending.value}“ – Ergebnis der Übernahme noch offen"), "info")
             else:
-                self._note = (f"{self._report.summary()} – {UNCONFIRMED}", "warning")
+                self._note = (f"{_footer_text(self._report)} – {UNCONFIRMED}", "warning")
         self._show()
 
     def _field_shows(self, value: Any) -> bool:
@@ -195,11 +220,7 @@ class ReconnectApplyStatus(QObject):
                 and same_value(state.effective, value))
 
     def _summary_without_language(self, state: str) -> str:
-        report = self._report
-        others = {key: value for key, value in report.results.items() if key != LANGUAGE_BINDING}
-        if not others and not report.withheld:
-            return state
-        return f"{replace(report, results=others).summary()} · {state}"
+        return _footer_text(self._report, exclude=(LANGUAGE_BINDING,), extra=state)
 
     def _confirm(self) -> None:
         report = self._report
@@ -207,11 +228,11 @@ class ReconnectApplyStatus(QObject):
         results[LANGUAGE_BINDING] = replace(results[LANGUAGE_BINDING], status=WriteStatus.APPLIED,
                                             message="Übernommen.")
         confirmed = replace(report, results=results)
-        self._finish((confirmed.summary(), "success" if confirmed.ok else "warning"))
+        self._finish((_footer_text(confirmed), "success" if confirmed.ok else "warning"))
 
     def _resolve(self, reason: str) -> None:
         """Final: not confirmed, and nothing can confirm it any more."""
-        self._finish((f"{self._report.summary()} – {reason}", "warning"))
+        self._finish((f"{_footer_text(self._report)} – {reason}", "warning"))
 
     def _finish(self, note: tuple[str, str]) -> None:
         self._timer.stop()
